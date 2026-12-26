@@ -147,13 +147,20 @@ priv fn add_arguments(d: graphql.schema.Declaration, mut queue: Vec<Need>) {
     }
 }
 
-priv fn schema_roots(v: graphql.schema.SchemaView) -> Vec<Need> {
+priv fn schema_roots(v: graphql.schema.SchemaView, mut leaves: Vec<Need>) -> Vec<Need> {
     let queue: Vec<Need> = []
     let types = v.types()
     for i in 0..types.len() {
         let .Some(d) = types.at(i) else { continue }
+        // Visit use sites first, including members reached from disconnected
+        // inputs. A missing mapping can then identify the field or argument
+        // as well as the scalar declaration, regardless of type order.
+        if d.is_leaf() {
+            leaves.push(use_of(d,d.name().to_owned(),true))
+            leaves.push(use_of(d,d.name().to_owned(),false))
+            continue
+        }
         if d.is_input() { queue.push(use_of(d,d.name().to_owned(),true)) }
-        if d.is_leaf() { queue.push(use_of(d,d.name().to_owned(),false)) }
         if !d.is_composite() { continue }
         // Root objects are application types too. Traverse fields once even
         // for schemas which assign the same object to multiple root roles.
@@ -188,8 +195,10 @@ fn reachable(t: Target, sources: Sources, a: Analysis, mut log: Log) -> Plan fai
     }
     collect(t,sources,v,mut selected,true,mut plan,mut left,mut log)?
     if t.mode != .Operations {
-        let extra = schema_roots(v)
+        let leaves: Vec<Need> = []
+        let extra = schema_roots(v,mut leaves)
         collect(t,sources,v,mut extra,false,mut plan,mut left,mut log)?
+        collect(t,sources,v,mut leaves,false,mut plan,mut left,mut log)?
     }
     move plan
 }

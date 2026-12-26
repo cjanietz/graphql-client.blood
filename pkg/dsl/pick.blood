@@ -1,0 +1,93 @@
+namespace graphql_client_dsl
+
+/// P is the generated parent (including its namespace). T is the projected
+/// result. R contains the concrete, owned state needed to read that result.
+pub struct Pick<P, T, R> {
+    priv tree: Selections
+    priv reader: ObjectReader<R>
+}
+
+/// A generated field supplies the declared names separately from the key.
+pub struct Field {
+    parent: str
+    name: str
+    key: str
+    signature: str
+    arguments: Arguments = Arguments.empty()
+    limits: Limits = .{}
+}
+
+struct Selection {
+    field: Field
+    children: Vec<Selection> = []
+    directives: Vec<Directive> = []
+    branch: bool = false
+    active: bool = true
+}
+
+pub struct Selections {
+    priv items: Vec<Selection> = []
+    priv limits: Limits = .{}
+    priv size: Size = .{}
+    priv error: Option<BuildError> = .None
+}
+
+pub fn Selections.empty() -> Selections { .{} }
+
+fn Selections.join(mut into: Selections, move rest: Selections) {
+    if into.error.is_some() { return }
+    into.error = move rest.error
+    if into.error.is_none() { into.error = into.size.add(rest.size,into.limits) }
+    if into.error.is_some() { into.items = []; return }
+    into.items.append_move(move rest.items)
+}
+
+pub fn Selections.count(set: Selections) -> u64 { set.items.len() }
+pub fn Selections.key_at(set: Selections, index: u64) -> view str { set.items[index].field.key }
+
+pub fn Pick.reader<P,T,R>(pick: Pick<P,T,R>) -> view ObjectReader<R> { pick.reader }
+pub fn Pick.selections<P,T,R>(pick: Pick<P,T,R>) -> view Selections { pick.tree }
+
+/// Consume the child once so a generated selector can apply the GraphQL
+/// list and nullability wrappers to its object reader.
+pub struct Children<R> { tree: Selections, reader: ObjectReader<R> }
+
+pub fn children<P,T,R: Projection<T>>(move pick: Pick<P,T,R>) -> Children<R> {
+    .{ tree: move pick.tree, reader: move pick.reader }
+}
+
+pub fn field<P,T,R: graphql_client.Reader<T>>(scope: P, move member: Field,
+        move child: R, move nested: Selections = Selections.empty()) -> Pick<P,T,Key<R>> {
+    let reader = ObjectReader {
+        parent: member.parent.clone(),
+        projection: key(member.parent, member.key, move child)
+    }
+    let tree = wrap(move member,move nested,false)
+    .{ tree: move tree, reader: move reader }
+}
+
+fn wrap(move member: Field, move nested: Selections, branch: bool) -> Selections {
+    let set = Selections { limits: member.limits }
+    let coordinate = "${member.parent}.${member.name}"
+    if !branch && !valid_name(member.key,member.limits.name_bytes) {
+        set.error = .Some(.{ stage: .Name, code: "ALIAS", coordinate: move coordinate })
+        return move set
+    }
+    set.error = move member.arguments.error
+    member.arguments.error = .None
+    if set.error.is_none() {
+        set.error = set.size.add(.{ depth: nested.size.depth+1, selections: 1,
+            bindings: member.arguments.items.len() },set.limits)
+    }
+    if set.error.is_none() { set.error = move nested.error }
+    if set.error.is_none() { set.error = set.size.add(nested.size,set.limits) }
+    if set.error is .Some(e) {
+        let problem = e.clone()
+        if problem.coordinate.is_empty() { problem.coordinate = move coordinate }
+        problem.path = nested_path(member.key,problem.path)
+        set.error = .Some(move problem)
+    } else {
+        set.items.push(.{ field: move member, children: move nested.items, branch })
+    }
+    move set
+}

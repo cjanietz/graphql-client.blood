@@ -1,0 +1,70 @@
+namespace graphql_client_dsl
+
+/// Inclusive per-operation limits, independent of the runtime envelope.
+@derive(Copy)
+pub struct Limits {
+    depth: u64 = 64
+    selections: u64 = 10000
+    directives: u64 = 10000
+    bindings: u64 = 10000
+    binding_bytes: u64 = 1048576
+    variables: u64 = 10000
+    name_bytes: u64 = 1024
+    validation_work: u64 = 1000000
+    field_pairs: u64 = 100000
+    analysis_work: u64 = 1000000
+    records: u64 = 100000
+    print_bytes: u64 = 1048576
+    issues: u64 = 10
+}
+
+pub struct Options {
+    limits: Limits = .{}
+    request: graphql_client.Limits = .{}
+    extensions: Option<std.json.Value> = .None
+    directives: Vec<Directive> = []
+}
+
+fn valid_name(s: str, limit: u64) -> bool {
+    if s.is_empty() || s.len() > limit { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 95 || std.text.is_ascii_upper(c) || std.text.is_ascii_lower(c) { continue }
+        if i == 0 || c < 48 || c > 57 { return false }
+    }
+    true
+}
+
+fn nested_path(prefix: str, name: str) -> str {
+    if prefix.is_empty() { return name.clone() }
+    if name.is_empty() { return prefix.clone() }
+    "$prefix.$name"
+}
+
+@derive(Copy)
+struct Size {
+    depth: u64 = 0
+    selections: u64 = 0
+    directives: u64 = 0
+    bindings: u64 = 0
+}
+
+fn Size.add(mut size: Size, more: Size, limits: Limits) -> Option<BuildError> {
+    if more.depth > 64 || more.depth > limits.depth {
+        return .Some(.{ stage: .Selection, code: "DEPTH" })
+    }
+    if size.selections > limits.selections || more.selections > limits.selections-size.selections {
+        return .Some(.{ stage: .Selection, code: "SELECTIONS" })
+    }
+    if size.directives > limits.directives || more.directives > limits.directives-size.directives {
+        return .Some(.{ stage: .Directive, code: "DIRECTIVES" })
+    }
+    if size.bindings > limits.bindings || more.bindings > limits.bindings-size.bindings {
+        return .Some(.{ stage: .Variables, code: "BINDINGS" })
+    }
+    if size.depth < more.depth { size.depth = more.depth }
+    size.selections += more.selections
+    size.directives += more.directives
+    size.bindings += more.bindings
+    .None
+}

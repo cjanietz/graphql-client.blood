@@ -1,0 +1,83 @@
+namespace graphql_client_dsl
+
+pub struct When<R> {
+    priv active: bool
+    priv reader: R
+}
+
+impl<T,R: Projection<T>> Projection<graphql_client.Presence<T>> for When<R> {
+    fn project(reader: Self, data: std.json.Value, typename: str)
+        -> graphql_client.Presence<T> fails { graphql_client.DecodeError } {
+        if !reader.active { return .Skipped }
+        .Present(reader.reader.project(data,typename)?)
+    }
+}
+
+fn Selections.attach(mut set: Selections, move d: Directive, active: bool) {
+    if set.error.is_some() { return }
+    if set.items.len() != 1 {
+        set.error = .Some(.{ stage: .Directive, code: "EXPECTED_ONE_SITE" })
+        return
+    }
+    set.error = set.size.add(.{ directives: 1, bindings: d.args.items.len() },set.limits)
+    if set.error.is_some() { return }
+    set.items[0].active = active && set.items[0].active
+    set.items[0].directives.push(move d)
+}
+
+pub fn Pick.with_directive<P,T,R>(move pick: Pick<P,T,R>, move d: Directive) -> Pick<P,T,R> {
+    pick.tree.attach(move d,true)
+    move pick
+}
+
+priv fn condition(include: bool, flag: bool) -> Directive {
+    let args = Arguments.empty()
+    args.add("if","Boolean!",.Ok(.Bool { value: flag }))
+    .{ name: if include { "include" } else { "skip" }, args: move args, condition: true }
+}
+
+// A second condition updates the same presence reader. Only a field or an
+// inline fragment can acquire a condition, never a tuple of sibling fields.
+pub trait Conditional<P,T,R> {
+    fn include_if(move pick: Self, flag: bool) -> Pick<P,T,R> from { pick }
+    fn skip_if(move pick: Self, flag: bool) -> Pick<P,T,R> from { pick }
+}
+
+priv fn gated<P,T,R>(move pick: Pick<P,T,R>, include: bool, flag: bool)
+        -> Pick<P,graphql_client.Presence<T>,When<R>> {
+    let active = include == flag
+    pick.tree.attach(condition(include,flag),active)
+    .{ tree: move pick.tree, reader: .{ parent: move pick.reader.parent,
+        projection: .{ active, reader: move pick.reader.projection } } }
+}
+
+impl<P,T,R> Conditional<P,graphql_client.Presence<T>,When<Key<R>>> for Pick<P,T,Key<R>> {
+    fn include_if(move pick: Self, flag: bool) -> Pick<P,graphql_client.Presence<T>,When<Key<R>>> {
+        gated(move pick,true,flag)
+    }
+    fn skip_if(move pick: Self, flag: bool) -> Pick<P,graphql_client.Presence<T>,When<Key<R>>> {
+        gated(move pick,false,flag)
+    }
+}
+
+impl<P,T,R> Conditional<P,graphql_client.Presence<T>,When<Case<R>>> for Pick<P,T,Case<R>> {
+    fn include_if(move pick: Self, flag: bool) -> Pick<P,graphql_client.Presence<T>,When<Case<R>>> {
+        gated(move pick,true,flag)
+    }
+    fn skip_if(move pick: Self, flag: bool) -> Pick<P,graphql_client.Presence<T>,When<Case<R>>> {
+        gated(move pick,false,flag)
+    }
+}
+
+impl<P,T,R> Conditional<P,graphql_client.Presence<T>,When<R>> for Pick<P,graphql_client.Presence<T>,When<R>> {
+    fn include_if(move pick: Self, flag: bool) -> Pick<P,graphql_client.Presence<T>,When<R>> {
+        pick.tree.attach(condition(true,flag),flag)
+        pick.reader.projection.active = pick.reader.projection.active && flag
+        move pick
+    }
+    fn skip_if(move pick: Self, flag: bool) -> Pick<P,graphql_client.Presence<T>,When<R>> {
+        pick.tree.attach(condition(false,flag),!flag)
+        pick.reader.projection.active = pick.reader.projection.active && !flag
+        move pick
+    }
+}

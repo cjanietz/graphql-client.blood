@@ -1,0 +1,68 @@
+namespace graphql_client_dsl
+
+/// K is a generated marker for one complete GraphQL type signature.
+pub struct Handle<K> {
+    priv name: str
+    priv signature: str
+    priv encoded: Result<std.json.Value,BuildError>
+    priv default_literal: Option<str>
+}
+
+pub enum Binding<T,K> { Direct(T), Variable(Handle<K>) }
+
+pub fn variable<K>(name: str, signature: str, move encoded: Result<std.json.Value,BuildError>,
+                   default_literal: Option<str>) -> Handle<K> {
+    .{ name: name.clone(), signature: signature.clone(), encoded: move encoded, default_literal: default_literal.clone() }
+}
+
+struct Argument {
+    name: str
+    signature: str
+    explicit: Option<str> = .None
+    default_literal: Option<str> = .None
+    value: std.json.Value
+}
+
+pub struct Arguments {
+    priv items: Vec<Argument> = []
+    priv error: Option<BuildError> = .None
+}
+
+pub fn Arguments.empty() -> Arguments { .{} }
+
+pub fn Arguments.add(mut args: Arguments, name: str, signature: str, move encoded: Result<std.json.Value,BuildError>) {
+    if args.error.is_some() { return }
+    match move encoded {
+        .Err(error) => args.error = .Some(move error),
+        .Ok(value) => args.items.push(.{ name: name.clone(), signature: signature.clone(), value: move value })
+    }
+}
+
+pub fn Arguments.share<K>(mut args: Arguments, name: str, signature: str, handle: Handle<K>) {
+    if args.error.is_some() { return }
+    if signature != handle.signature {
+        args.error = .Some(.{ stage: .Variables, code: "SIGNATURE", path: name.clone() })
+        return
+    }
+    match handle.encoded {
+        .Err(error) => {
+            let at = error.clone()
+            // Handle conversion runs before the binding site is known. Its
+            // path starts at the empty string, followed by .member or [index].
+            at.path = name.concat(at.path)
+            args.error = .Some(move at)
+        },
+        .Ok(value) => args.items.push(.{ name: name.clone(), signature: signature.clone(),
+            explicit: .Some(handle.name.clone()), default_literal: handle.default_literal.clone(), value: value.clone() })
+    }
+}
+
+pub struct Directive {
+    priv name: str
+    priv args: Arguments
+    priv condition: bool = false
+}
+
+pub fn directive(name: str, move args: Arguments) -> Directive {
+    .{ name: name.clone(), args: move args }
+}

@@ -1,0 +1,115 @@
+namespace graphql_client_dsl
+
+struct Site {
+    path: str
+    key: str
+    coordinate: str
+}
+
+struct Construction {
+    vars: Variables
+    sites: Vec<Site> = []
+    signatures: Map<str,str> = Map.new<str,str>()
+    tags: Map<str,str> = Map.new<str,str>()
+}
+
+priv fn directive_nodes(mut vars: Variables, move list: Vec<Directive>, path: str,
+                        schema: graphql.schema.SchemaView, location: str) -> Vec<graphql.Node> fails { BuildError } {
+    let nodes: Vec<graphql.Node> = []
+    let seen = Map.new<str,bool>()
+    for d in move list {
+        if !valid_name(d.name,vars.limits.name_bytes) {
+            fail BuildError { stage: .Name, code: "DIRECTIVE_NAME", path: path.clone() }
+        }
+        let site = nested_path(path,"@${d.name}")
+        if !d.condition && (d.name == "include" || d.name == "skip") {
+            fail BuildError { stage: .Directive, code: "CONDITION_REQUIRED", path: move site }
+        }
+        if d.name == "defer" || d.name == "stream" {
+            fail BuildError { stage: .Directive, code: "INCREMENTAL_DELIVERY", path: move site }
+        }
+        // A detached validation issue cannot distinguish identical directive
+        // names on different picks. Retain the site while it is still known.
+        let .Some(declaration) = schema.directive(d.name) else {
+            fail BuildError { stage: .Validate, code: "UNKNOWN_DIRECTIVE", path: move site }
+        }
+        if !declaration.allows(location) {
+            fail BuildError { stage: .Validate, code: "DIRECTIVE_LOCATION", path: move site, coordinate: "@${d.name}" }
+        }
+        if !declaration.repeatable() {
+            if seen.contains(d.name) {
+                fail BuildError { stage: .Validate, code: "DUPLICATE_DIRECTIVE", path: move site, coordinate: "@${d.name}" }
+            }
+            seen.insert(d.name.clone(),true)
+        }
+        let node = graphql.Node { role: .Directives, kind: .Directive, children: [name_node(d.name)] }
+        vars.arguments(move d.args,site,mut node)?
+        nodes.push(move node)
+    }
+    move nodes
+}
+
+priv fn Construction.selection_set(mut c: Construction, move items: Vec<Selection>, path: str,
+                                   parent: str, schema: graphql.schema.SchemaView) -> graphql.Node fails { BuildError } {
+    let set = graphql.Node { kind: .SelectionSet, role: .SelectionSet }
+    for item in move items {
+        let f = move item.field
+        let coordinate = "${f.parent}.${f.name}"
+        let site = nested_path(path,f.key)
+        if f.parent != parent {
+            fail BuildError { stage: .Shape, code: "PARENT", path: move site, coordinate: move coordinate }
+        }
+        let node = graphql.Node { kind: .Field, role: .Selections }
+        let child_type = ""
+        if item.branch {
+            node.kind = .InlineFragment
+            node.children.push(.{ role: .TypeCondition, kind: .NamedType, children: [name_node(f.name)] })
+            child_type = f.name.clone()
+        } else {
+            if !valid_name(f.key,c.vars.limits.name_bytes) {
+                fail BuildError { stage: .Name, code: "ALIAS", path: path.clone(), coordinate: move coordinate }
+            }
+            let .Some(declaration) = schema.field(parent,f.name) else {
+                fail BuildError { stage: .Shape, code: "FIELD", path: move site, coordinate: move coordinate }
+            }
+            let .Some(typ) = declaration.type_ref() else { fail BuildError { stage: .Shape, code: "TYPE" } }
+            if typ.text() != f.signature || typ.definition().is_composite() == item.children.is_empty() {
+                fail BuildError { stage: .Shape, code: "WRAPPER", path: move site, coordinate: move coordinate }
+            }
+            child_type = typ.definition().name().to_owned()
+            if f.key != f.name { node.children.push(.{ kind: .Name, role: .Alias, value: f.key.clone() }) }
+            node.children.push(name_node(f.name))
+            c.vars.arguments(move f.arguments,site,mut node)?
+            c.signatures.insert("$site/$coordinate",move f.signature)
+            c.sites.push(.{ path: site.clone(), key: move f.key, coordinate: move coordinate })
+        }
+        let location = if item.branch { "INLINE_FRAGMENT" } else { "FIELD" }
+        let directives = directive_nodes(mut c.vars,move item.directives,site,schema,location)?
+        node.children.append_move(move directives)
+        if !item.children.is_empty() {
+            node.children.push(c.selection_set(move item.children,site,child_type,schema)?)
+        }
+        set.children.push(move node)
+    }
+    move set
+}
+
+fn Construction.document(mut c: Construction, move tree: Selections, move directives: Vec<Directive>,
+                         kind: str, name: str, root: str, v: graphql.schema.SchemaView) -> graphql.Node fails { BuildError } {
+    let size = Size {}
+    for d in directives {
+        if size.add(.{ directives: 1, bindings: d.args.items.len() },c.vars.limits) is .Some(e) { fail move e }
+        c.vars.reserve(d.args)
+    }
+    if move tree.error is .Some(e) { fail move e }
+    if size.add(tree.size,c.vars.limits) is .Some(e) { fail move e }
+    c.vars.reserve_set(tree.items)
+    let written = directive_nodes(mut c.vars,move directives,"",v,if kind == "query" { "QUERY" } else { "MUTATION" })?
+    let set = c.selection_set(move tree.items,"",root,v)?
+    let op = graphql.Node { kind: .OperationDefinition, role: .Definitions, value: kind.clone(), children: [name_node(name)] }
+    op.children.append_move(move c.vars.syntax)
+    c.vars.syntax = []
+    op.children.append_move(move written)
+    op.children.push(move set)
+    .{ kind: .Document, children: [move op] }
+}

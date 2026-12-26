@@ -1,0 +1,18 @@
+namespace sample
+
+test "selector mutation example UpdateUser" {
+    let api = changes.Api.new()?
+    let op = api.mutation("UpdateUser") { m =>
+        m.update_user(.{ patch: .{ id: "42", nickname: .Null }, notify: false }) { u =>
+            changes.select2(u.id(), u.nickname())
+        }
+    }?
+    assert op.request().kind() == .Mutation
+    let body = "{\"data\":{\"updateUser\":{\"id\":\"42\",\"nickname\":null}}}"
+    provide { graphql_client.Recording([.Ok(graphql_client.RawReply.json(body))]) } {
+        let result = graphql_client.execute(op)?
+        let row: (str, Option<str>) = graphql_client.require_data(result)?.to_owned()
+        assert row.0 == "42" && row.1.is_none()
+        assert graphql_client.RecordingLog.request_count() == 1
+    }
+}

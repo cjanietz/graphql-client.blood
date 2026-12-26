@@ -1,0 +1,119 @@
+namespace graphql_client_codegen
+
+// Preserve validation facts only. Applications of documentation directives
+// and origin metadata have no effect on executable validation. OneOf does.
+priv fn put_signature(v: DslValue, mut b: Buffer) fails { OutputLimit } {
+    if !v.signature.is_empty() { b.put(": ${v.signature}")? }
+    if !v.literal.is_empty() { b.put(" = ${v.literal}")? }
+}
+
+priv fn put_args(args: DslArguments, mut b: Buffer) fails { OutputLimit } {
+    if args.values.is_empty() { return }
+    b.put("(")?
+    for i in 0..args.values.len() {
+        if i > 0 { b.put(", ")? }
+        b.put(args.values[i].member.wire)?
+        put_signature(args.values[i],mut b)?
+    }
+    b.put(")")?
+}
+
+fn validation_sdl(s: DslSchema, limit: u64) -> str fails { OutputLimit } {
+    let b = Buffer { ns: "", left: limit }
+    b.put("schema {")?
+    for root in s.roots { b.put(" ${root.0}: ${root.1}")? }
+    b.put(" }\n")?
+    for d in s.directives {
+        b.put("directive @${d.wire}")?
+        put_args(d.args,mut b)?
+        if d.repeatable { b.put(" repeatable")? }
+        b.put(" on " )?
+        for i in 0..d.locations.len() {
+            if i > 0 { b.put(" | ")? }
+            b.put(d.locations[i])?
+        }
+        b.put("\n")?
+    }
+    for d in s.types {
+        b.put("${d.keyword} ${d.wire}")?
+        for i in 0..d.interfaces.len() {
+            b.put(if i == 0 { " implements " } else { " & " })?
+            b.put(d.interfaces[i])?
+        }
+        if d.one_of { b.put(" @oneOf")? }
+        if d.keyword == "union" {
+            for i in 0..d.cases.len() {
+                b.put(if i == 0 { " = " } else { " | " })?
+                b.put(d.cases[i].wire)?
+            }
+        }
+        if !d.fields.is_empty() {
+            b.put(" {")?
+            for f in d.fields {
+                b.put(" ${f.value.member.wire}")?
+                put_args(f.args,mut b)?
+                put_signature(f.value,mut b)?
+            }
+            b.put(" }")?
+        }
+        b.put("\n")?
+    }
+    move b.text
+}
+
+// A second, opaque compile observes every custom constant in the projection,
+// including nested occurrences approved by a synchronous checker in M3.
+// It is used only after comparing against the source accepted by M3.
+fn verify_projection(t: Target, mut s: DslSchema, text: str, mut log: Log) fails { Stop, OutputLimit } {
+    let limits = t.limits
+    let opts = parser_options(limits)
+    opts.max_bytes = limits.output_bytes
+    let inputs: Vec<graphql.SourceInput> = [.{ name: "schema.graphqls", text: text.clone() }]
+    let parsed = match move graphql.load_sources(inputs,opts,limits.issues) {
+        .Ok(v) => move v,
+        .Err(report) => { log.import_errors("embedded schema",report); fail Stop {} }
+    }
+    let compiled = match move graphql.schema.compile(move parsed,.{
+        max_definitions: limits.work, max_work: limits.work, max_issues: limits.issues, scalar_policy: .Opaque
+    }) {
+        .Ok(v) => move v,
+        .Err(report) => { log.import_errors("embedded schema",report); fail Stop {} }
+    }
+    let v = compiled.view()
+    let rebuilt = dsl_schema(t,v,mut log)?
+    if validation_sdl(rebuilt,limits.output_bytes)? != validation_sdl(s,limits.output_bytes)? {
+        log.issue("embedded schema","SCHEMA_MISMATCH","Projected declarations differ from the original schema",.{})
+        fail Stop {}
+    }
+    let literals: Vec<(str,str,str)> = []
+    for i in 0..v.unchecked_count() {
+        let .Some(u) = v.unchecked_at(i) else { fail Stop {} }
+        let options = graphql.print.Options { max_bytes: limits.output_bytes, max_depth: 64, max_issues: limits.issues }
+        match move graphql.print.value(u.literal().syntax(),options) {
+            .Ok(value) => literals.push((u.scalar().to_owned(),u.coordinate() ?? "",move value)),
+            .Err(report) => { log.import_errors("embedded literal",report); fail Stop {} }
+        }
+    }
+    s.literals = move literals
+    s.sdl = text.clone()
+}
+
+fn project_schema(t: Target, v: graphql.schema.SchemaView, move symbols: Symbols, mut log: Log)
+    -> DslSchema fails { Stop, OutputLimit } {
+    let schema = dsl_schema(t,v,mut log)?
+    let text = validation_sdl(schema,t.limits.output_bytes)?
+    verify_projection(t,mut schema,text,mut log)?
+    name_dsl(mut schema,move symbols)
+    move schema
+}
+
+fn emit_validation(s: DslSchema, mut b: Buffer) fails { OutputLimit } {
+    b.put("\nfn ${s.schema_fn}(limits: graphql_client_dsl.SchemaLimits) -> graphql_client_dsl.Schema fails { graphql_client_dsl.BuildError } {\n")?
+    b.put("    graphql_client_dsl.load_schema(${quote(s.sdl)}, [")?
+    for i in 0..s.literals.len() {
+        let item = s.literals[i]
+        if i > 0 { b.put(",")? }
+        b.put("\n        (${quote(item.0)}, ${quote(item.1)}, ${quote(item.2)})")?
+    }
+    b.put("], limits)?\n}\n")?
+}

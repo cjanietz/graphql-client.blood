@@ -1,0 +1,93 @@
+namespace graphql_client_dsl
+
+// Plan tags after grouping. Independently conditional occurrences can
+// contribute to one response object. Reserve aliases across all of them,
+// including fields written only inside a type condition.
+priv struct Tags {
+    reserved: Map<str,bool> = Map.new<str,bool>()
+    candidates: Map<str,str> = Map.new<str,str>()
+    needed: Map<str,bool> = Map.new<str,bool>()
+    chosen: Map<str,str> = Map.new<str,str>()
+    keys: Vec<str> = []
+}
+
+priv fn unconditional(item: Selection) -> bool {
+    if item.branch || item.field.name != "__typename" { return false }
+    for d in item.directives { if d.condition { return false } }
+    true
+}
+
+priv fn Tags.scan(mut tags: Tags, items: Vec<Selection>, path: str, restricted: bool) {
+    for item in items {
+        if item.branch {
+            tags.needed.insert(path.clone(),true)
+            tags.scan(item.children,path,true)
+        } else {
+            let at = nested_path(path,item.field.key)
+            tags.reserved.insert(at.clone(),true)
+            if !restricted && unconditional(item) && !tags.candidates.contains(path) {
+                tags.candidates.insert(path.clone(),item.field.key.clone())
+            }
+            if !item.children.is_empty() { tags.scan(item.children,at,false) }
+        }
+    }
+}
+
+priv fn Tags.choose(mut tags: Tags, path: str, limits: Limits) -> str fails { BuildError } {
+    if tags.chosen.lookup(path) is .Some(key) { return move key }
+    let key = tags.candidates.lookup(path) ?? ""
+    if key.is_empty() {
+        key = "_gql_type"
+        let suffix = 1u64
+        while tags.reserved.contains(nested_path(path,key)) {
+            if suffix == 18446744073709551615u64 { fail BuildError { stage: .Name, code: "DISCRIMINATOR" } }
+            suffix += 1
+            key = "_gql_type_$suffix"
+        }
+    }
+    if key.len() > limits.name_bytes {
+        fail BuildError { stage: .Name, code: "DISCRIMINATOR", path: path.clone() }
+    }
+    tags.chosen.insert(path.clone(),key.clone())
+    move key
+}
+
+priv fn Tags.assign(mut tags: Tags, mut items: Vec<Selection>, path: str, restricted: bool,
+                    mut size: Size, limits: Limits) fails { BuildError } {
+    if !restricted {
+        let read = ""
+        if tags.needed.contains(path) && !items.is_empty() {
+            let key = tags.choose(path,limits)?
+            let found = false
+            for item in items {
+                if item.branch && item.active { read = key.clone() }
+                if unconditional(item) && item.field.key == key { found = true }
+            }
+            if !found {
+                if size.add(.{ selections: 1 },limits) is .Some(error) { fail move error }
+                let parent = items[0].field.parent.clone()
+                items.push(.{ field: .{ parent: move parent, name: "__typename", key: move key, signature: "String!", limits } })
+            }
+        }
+        tags.keys.push(move read)
+    }
+    for i in 0..items.len() {
+        if !items[i].children.is_empty() {
+            let next = nested_path(path,items[i].field.key)
+            tags.assign(mut items[i].children,next,items[i].branch,mut size,limits)?
+        }
+    }
+}
+
+fn assign_tags<R: BindTags>(mut tree: Selections, mut reader: ObjectReader<R>, limits: Limits)
+        -> Map<str,str> fails { BuildError } {
+    let tags = Tags {}
+    tags.scan(tree.items,"",false)
+    if !tags.needed.is_empty() {
+        tags.assign(mut tree.items,"",false,mut tree.size,limits)?
+        let cursor = 0u64
+        reader.bind_tags(tags.keys,mut cursor)
+        if cursor != tags.keys.len() { fail BuildError { stage: .Shape, code: "READER_ORDER" } }
+    }
+    move tags.chosen
+}

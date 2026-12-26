@@ -1,0 +1,273 @@
+namespace sample
+
+test "dsl profile execution and standalone decoding own their distinct projections" {
+    let a: Option<(str,Option<str>,Vec<str>)> = .None
+    let b: Option<str> = .None
+    let calls = 0u64
+    {
+        let api = shop.Api.new()?
+        let op = api.query("Profile") { q =>
+            calls += 1
+            q.user(.{ id: "42" }) { u =>
+                calls += 1
+                shop.select3(
+                    u.name(),
+                    u.nickname("label"),
+                    u.posts(.{ first: 3 }) { p => calls += 1; p.title() }
+                )
+            }
+        }?
+        let simple = api.query("Name") { q => q.user(.{ id: "42" }) { u => u.name() } }?
+        let body = "{\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":\"hello\"}]}}}"
+        let single = "{\"data\":{\"user\":{\"name\":\"Ada\"}}}"
+        assert calls == 3
+        assert op.request().document() == "query Profile($$id: ID!, $$first: Int!) { user(id: $$id) { name label: nickname posts(first: $$first) { title } } }"
+        assert op.request().variables() == std.json.Value.parse("{\"id\":\"42\",\"first\":3}")?
+        assert simple.request().document() == "query Name($$id: ID!) { user(id: $$id) { name } }"
+        let s = graphql_client.decode_response(simple,graphql_client.RawReply.json(single))?
+        b = graphql_client.require_data(s)?.to_owned()
+        let r = graphql_client.decode_response(op,graphql_client.RawReply.json(body))?
+        a = graphql_client.require_data(r)?.to_owned()
+        provide { graphql_client.Recording([.Ok(graphql_client.RawReply.json(body)),.Ok(graphql_client.RawReply.json(single))]) } {
+            let full = graphql_client.execute(op)?
+            let short = graphql_client.execute(simple)?
+            let x: Option<(str,Option<str>,Vec<str>)> = graphql_client.require_data(full)?.to_owned()
+            let y: Option<str> = graphql_client.require_data(short)?.to_owned()
+            assert x == a && y == b && graphql_client.RecordingLog.request_count() == 2
+        }
+    }
+    assert calls == 3
+    assert a is .Some(row) && row.0 == "Ada" && row.1.is_none() && row.2 == ["hello"]
+    assert b is .Some("Ada")
+}
+
+
+test "dsl profile automatic variables follow selection order and reserve later names" {
+    let api = shop.Api.new()?
+    let previous = ""
+    for n in [3i32,5i32] {
+        let op = api.query("Windows") { q => q.user(.{ id: "42" }) { u =>
+            shop.select2(u.posts(.{ first: 3 },"near") { p => p.title() },
+                         u.posts(.{ first: n },"far") { p => p.title() })
+        } }?
+        let text = op.request().document()
+        assert text.contains("$$id: ID!, $$first: Int!, $$first_2: Int!")
+        assert text.contains("near: posts(first: $$first)") && text.contains("far: posts(first: $$first_2)")
+        assert previous.is_empty() || previous == text
+        previous = text.to_owned()
+        assert op.request().variables().get("first_2")?.as_i64() == .Some(n.to_i64())
+    }
+    let op = api.query("Reserved") { q =>
+        shop.select2(q.user(.{ id: "first" },"a") { u => u.name() },
+            q.user_bound(.{ id: .Variable(shop.id_variable("id","second")) },"b") { u => u.name() })
+    }?
+    assert op.request().document().contains("$$id_2: ID!, $$id: ID!")
+    assert op.request().variables() == std.json.Value.parse("{\"id_2\":\"first\",\"id\":\"second\"}")?
+}
+
+test "dsl profile one explicit variable merges compatible keys and retains both positions" {
+    let api = shop.Api.new()?
+    let handle = shop.id_variable("identity","private-sentinel")
+    let op = api.query("Merge") { q =>
+        shop.select2(
+            q.user_bound(.{ id: .Variable(handle.clone()) }) { u => u.name() },
+            q.user_bound(.{ id: .Variable(handle.clone()) }) { u => u.nickname("label") }
+        )
+    }?
+    assert op.request().document() == "query Merge($$identity: ID!) { user(id: $$identity) { name } user(id: $$identity) { label: nickname } }"
+    assert op.request().variables().len() == 1 && graphql_client_dsl.inspect(op.reader()).variables.len() == 1
+    for obj in ["{\"name\":\"Ada\",\"label\":null}","{\"label\":null,\"name\":\"Ada\"}"] {
+        let reply = graphql_client.decode_response(op,graphql_client.RawReply.json("{\"data\":{\"user\":$obj}}"))?
+        let pair: (Option<str>,Option<Option<str>>) = graphql_client.require_data(reply)?.to_owned()
+        assert pair.0 == .Some("Ada") && pair.1 is .Some(.None)
+    }
+}
+
+test "dsl profile incompatible explicit variables and automatic conflicts fail locally" {
+    let api = shop.Api.new()?
+    provide { graphql_client.Recording([]) } {
+        for second in [shop.id_variable("same","other"),shop.id_variable("same","sentinel",.Some("\"alternate\""))] {
+            let conflict = try api.query("Clash") { q =>
+                shop.select2(q.user_bound(.{ id: .Variable(shop.id_variable("same","sentinel")) },"a") { u => u.name() },
+                    q.user_bound(.{ id: .Variable(second.clone()) },"b") { u => u.name() })
+            }
+            assert conflict is .Err(e) && e.variable == "same" && e.related == "a.id" && e.path == "b.id"
+                && !"$e".contains("sentinel") && !"$e".contains("alternate")
+        }
+        let invalid = try api.query("Invalid") { q =>
+            q.user_bound(.{ id: .Variable(shop.id_variable("not.valid","sentinel")) }) { u => u.name() }
+        }
+        assert invalid is .Err(e) && e.code == "VARIABLE_NAME" && e.path == "user.id"
+        let defaults = api.query("Default") { q =>
+            q.user_bound(.{ id: .Variable(shop.id_variable("who","sentinel",.Some("\"fallback\""))) }) { u => u.name() }
+        }?
+        assert defaults.request().document().contains("$$who: ID! = \"fallback\"") && !defaults.request().document().contains("sentinel")
+        let unmerged = try api.query("Auto") { q =>
+            shop.select2(q.user(.{ id: "same" }) { u => u.name() },q.user(.{ id: "same" }) { u => u.name() })
+        }
+        assert unmerged is .Err(e) && e.code == "FIELD_CONFLICT" && e.path == "user"
+        let nested = try api.query("Clash") { q => q.user(.{ id: "sentinel" }) { u =>
+            shop.select2(u.name("same"),u.nickname("same"))
+        } }
+        assert nested is .Err(e) && e.code == "FIELD_CONFLICT" && e.path == "user.same" && !"$e".contains("sentinel")
+        let repeated = try api.query("Repeated") { q =>
+            shop.select2(q.user(.{ id: "1" },"a") { u => u.nickname("same") },
+                q.user(.{ id: "2" },"b") { u => shop.select2(u.name("same"),u.nickname("same")) })
+        }
+        assert repeated is .Err(e) && e.code == "FIELD_CONFLICT" && e.path == "b.same"
+            && e.coordinate == "User.nickname" && e.related == "b.same (User.name)"
+        let bad = try api.query("Bad") { q => q.user(.{ id: "sentinel" }) { u => u.name("bad )") } }
+        assert bad is .Err(e) && e.stage == .Name && e.coordinate == "User.name" && e.path == "user"
+        let good = api.query("Good") { q => q.user(.{ id: "sentinel" }) { u => u.name() } }?
+        assert !good.request().document().contains("sentinel") && graphql_client.RecordingLog.request_count() == 0
+    }
+}
+
+test "dsl profile aliases and wrappers report the original key and index once" {
+    let api = shop.Api.new()?
+    let op = api.query("Profile") { q => q.user(.{ id: "42" }) { u =>
+        shop.select3(u.name(),u.nickname("label"),u.posts(.{ first: 3 }) { p => p.title() })
+    } }?
+    let null_user = graphql_client.decode_response(op,graphql_client.RawReply.json("{\"data\":{\"user\":null}}"))?
+    assert null_user.data is .Value(.None)
+    let incorrect = "{\"data\":{\"user\":{\"name\":\"Ada\",\"nickname\":null,\"posts\":[]}}}"
+    let .Err(.Model(a)) = try graphql_client.decode_response(op,graphql_client.RawReply.json(incorrect)) else { assert false; return }
+    assert a.detail.path == [.Key("user"),.Key("label")] && a.detail.expected == "String" && a.detail.actual.is_none()
+    let post = incorrect.replace("nickname","label").replace("[]","[null]")
+    let .Err(.Model(b)) = try graphql_client.decode_response(op,graphql_client.RawReply.json(post)) else { assert false; return }
+    assert b.detail.path == [.Key("user"),.Key("posts"),.Index(0)] && b.detail.expected == "Post!"
+    let bad = post.replace("[null]","[{\"title\":7}]")
+    let .Err(.Model(c)) = try graphql_client.decode_response(op,graphql_client.RawReply.json(bad)) else { assert false; return }
+    assert c.detail.path == [.Key("user"),.Key("posts"),.Index(0),.Key("title")] && c.detail.expected == "String!"
+}
+
+
+test "dsl profile standalone export inspection and digest exclude all bindings" {
+    let api = shop.Api.new()?
+    let sdl = "type Query { user(id: ID!): User } type User { name: String! nickname: String posts(first: Int!): [Post!]! } type Post { title: String! }"
+    let digest = "aec18ba82ca5ba9abe070f470ce3c037f9efe1527a3b253a7e9346831cb1e9f6"
+    for (id,first,label) in [("42",3i32,"label"),("a\"b\\λ",3i32,"label"),("a\"b\\λ",7i32,"label"),("a\"b\\λ",7i32,"display")] {
+        let options = graphql_client_dsl.Options { extensions: .Some(std.json.Value.parse("{\"trace\":\"private-meta\"}")?) }
+        let op = api.query("Profile",move options) { q => q.user(.{ id: id.clone() }) { u =>
+            shop.select3(u.name(),u.nickname(label),u.posts(.{ first }) { p => p.title() })
+        } }?
+        let info = graphql_client_dsl.inspect(op.reader())
+        assert info.variables.len() == 2 && info.variables[0].name == "id" && info.variables[0].signature == "ID!"
+        assert info.variables[1].name == "first" && info.variables[1].signature == "Int!"
+        assert info.coordinates.contains("User.nickname") && info.coordinates.contains("Query.user")
+        let doc = op.request().document()
+        validate_export(doc,sdl)
+        let actual = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(doc)))
+        if label == "label" { assert doc.len() == 111 && actual == digest }
+        else { assert doc.contains("display: nickname") && actual != digest }
+        assert !doc.contains("private-meta") && !doc.contains(id)
+        provide { graphql_client.Recording([.Ok(graphql_client.RawReply.json("{\"data\":{\"user\":null}}"))]) } {
+            let _ = graphql_client.execute(op)?
+            let log = graphql_client.RecordingLog.requests()
+            let encoded = std.json.Value.parse(log[0].body())?
+            assert encoded.get("query")?.as_str() == .Some(doc.to_owned())
+            assert encoded.get("variables")?.get("id")?.as_str() == .Some(id.clone())
+            assert encoded.get("variables")?.get("first")?.as_i64() == .Some(first.to_i64())
+            assert encoded.get("extensions")?.get("trace")?.as_str() == .Some("private-meta")
+        }
+    }
+}
+
+test "dsl profile exact limits and many small subtrees" {
+    let api = shop.Api.new()?
+    let baseline = graphql_client_dsl.Limits { depth: 3, selections: 5, variables: 2, bindings: 2, binding_bytes: 5, print_bytes: 111 }
+    provide { graphql_client.Recording([]) } {
+        for code in ["DEPTH","SELECTIONS","VARIABLES","BINDINGS","BINDING_BYTES","PRINT","OK"] {
+            let limits = baseline
+            match code {
+                "DEPTH" => limits.depth -= 1,
+                "SELECTIONS" => limits.selections -= 1,
+                "VARIABLES" => limits.variables -= 1,
+                "BINDINGS" => limits.bindings -= 1,
+                "BINDING_BYTES" => limits.binding_bytes -= 1,
+                "PRINT" => limits.print_bytes -= 1,
+                _ => ()
+            }
+            let result = try api.query("Profile",.{ limits }) { q => q.user(.{ id: "42" }) { u =>
+                shop.select3(u.name(),u.nickname("label"),u.posts(.{ first: 3 }) { p => p.title() })
+            } }
+            if code == "OK" { assert result.is_ok() }
+            else if code == "PRINT" { assert result is .Err(e) && e.stage == .Print }
+            else { assert result is .Err(e) && e.code == code }
+        }
+        for n in [5u64,6u64] {
+            let joined = try api.query("Groups",.{ limits: .{ selections: n } }) { q =>
+                shop.select3(q.user(.{ id: "1" },"a") { u => u.name() },
+                    q.user(.{ id: "2" },"b") { u => u.name() },q.user(.{ id: "3" },"c") { u => u.name() })
+            }
+            if n == 5 { assert joined is .Err(e) && e.code == "SELECTIONS" }
+            else { assert joined.is_ok() }
+        }
+        assert graphql_client.RecordingLog.request_count() == 0
+    }
+}
+
+priv fn work_options(which: str, amount: u64) -> graphql_client_dsl.Options {
+    let limits = graphql_client_dsl.Limits { issues: 0 }
+    match which {
+        "validate" => limits.validation_work = amount,
+        "analyze" => limits.analysis_work = amount,
+        "pairs" => limits.field_pairs = amount,
+        _ => limits.records = amount
+    }
+    .{ limits }
+}
+
+test "dsl profile validation and analysis have independent inclusive allowances" {
+    let api = shop.Api.new()?
+    provide { graphql_client.Recording([]) } {
+        for which in ["validate","pairs","analyze","records"] {
+            // Find the pinned compiler's first accepted count, then check
+            // both sides again on the same API with issue retention disabled.
+            let lo = 0u64
+            let hi = 1024u64
+            while lo+1 < hi {
+                let mid = lo + (hi-lo)/2
+                let result = try api.query("Budget",work_options(which,mid)) { q => shop.select2(q.typename(),q.typename()) }
+                if result.is_ok() { hi = mid } else { lo = mid }
+            }
+            assert hi < 1024 && hi == lo+1
+            let bad = try api.query("Budget",work_options(which,lo)) { q => shop.select2(q.typename(),q.typename()) }
+            let expected = if which == "validate" || which == "pairs" { graphql_client_dsl.Stage.Validate } else { graphql_client_dsl.Stage.Analyze }
+            assert bad is .Err(e) && e.stage == expected
+            let good = api.query("Budget",work_options(which,hi)) { q => shop.select2(q.typename(),q.typename()) }?
+            assert good.request().document() == "query Budget { __typename __typename }"
+        }
+        for n in [1u64,2u64] {
+            let result = try api.query("Gated",.{ limits: .{ directives: n } }) { q => q.typename().include_if(true).skip_if(false) }
+            if n == 1 { assert result is .Err(e) && e.code == "DIRECTIVES" } else { assert result.is_ok() }
+        }
+        let zero = try api.query("Budget",.{ limits: .{ issues: 0 } }) { q =>
+            q.user(.{ id: "private" }) { u => shop.select2(u.name("same"),u.nickname("same")) }
+        }
+        assert zero is .Err(e) && e.stage == .Validate && !"$e".contains("private")
+        assert graphql_client.RecordingLog.request_count() == 0
+    }
+}
+
+test "dsl profile escaped request bytes include extensions independently of printer" {
+    let api = shop.Api.new()?
+    let ext = std.json.Value.parse("{\"trace\":\"meta-sentinel\"}")?
+    let id = "private-\"\\λ"
+    let baseline = api.query("Size",.{ extensions: .Some(ext.clone()) }) { q => q.user(.{ id: id.clone() }) { u => u.name() } }?
+    let bytes = baseline.request().body().len()
+    let printed = baseline.request().document().len()
+    assert bytes > printed && !baseline.request().document().contains("sentinel")
+    provide { graphql_client.Recording([]) } {
+        for (text,body) in [(printed-1,bytes),(printed,bytes-1),(printed,bytes)] {
+            let opts = graphql_client_dsl.Options { limits: .{ print_bytes: text }, request: .{ request_bytes: body },
+                extensions: .Some(ext.clone()) }
+            let candidate = try api.query("Size",move opts) { q => q.user(.{ id: id.clone() }) { u => u.name() } }
+            if text < printed { assert candidate is .Err(e) && e.stage == .Print }
+            else if body < bytes {
+                assert candidate is .Err(e) && e.stage == .Request && !"$e".contains("private") && !"$e".contains("sentinel")
+            } else { assert candidate is .Ok(op) && op.request().body().len() == bytes }
+        }
+        assert graphql_client.RecordingLog.request_count() == 0
+    }
+}

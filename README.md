@@ -1,14 +1,46 @@
 # GraphQL Client for Blood
 
-A Blood client for typed GraphQL queries and mutations. Generate a factory,
-variables, selected result records and a reader for each named operation.
-The application needs only `graphql_client` and its configured scalar codecs.
+A Blood client for typed GraphQL queries and mutations. Generate selectors
+from a schema to build queries in Blood, or generate named operations from
+GraphQL files. Both produce the same runtime `Operation<T,R>`.
 
-## Milestone 4 · Named operations
+## Milestone 5 · Schema selectors
+
+The [DSL generator](pkg/dsl/README.md) accepts split SDL or one saved
+introspection result. Set `mode` to `"dsl"`, omit `documents` and install
+`graphql_client_dsl` in your application. Build the API once and reuse it.
+
+```blood
+let api = catalog.Api.new()?
+let profile = api.query("Profile") { q =>
+    q.user(.{ id: "42" }) { u =>
+        catalog.select3(
+            u.name(),
+            u.nickname("label"),
+            u.posts(.{ first: 3 }) { p => p.title() }
+        )
+    }
+}?
+let name = api.query("Name") { q => q.user(.{ id: "42" }) { u => u.name() } }?
+```
+
+The [projection example](examples/projection.blood.example) reads
+`Option<(str, Option<str>, Vec<str>)>` and `Option<str>` from the two
+operations. It also shows an invalid alias failing before dispatch.
+The [mutation example](examples/selection-mutation.blood.example) uses
+`api.mutation` and a typed patch. Values travel as variables.
+
+Generated files embed a validation schema with type names, fields and
+defaults. Review those public details before distributing a binary.
+The application needs no schema files, generator, endpoint or host grants
+to build operations or decode replies.
+
+## Named operations
 
 The [offline generator](pkg/codegen/README.md) accepts split SDL or one saved
 introspection result. It validates all operations and fragments together, then
-prints each query or mutation with just the fragments it uses.
+prints each query or mutation with just the fragments it uses. This mode
+requires only `graphql_client` and your scalar codecs in the application.
 
 ```blood
 let op = shop.profile(.{ id: "42", first: 3 })?
@@ -22,6 +54,8 @@ clears a nickname while explicitly sending a blank note and a false flag.
 The compiler checks required variables and selected fields. Generated readers
 distinguish skipped selections, null values and malformed replies.
 
+## Generate and check
+
 Build the [command](cmd/blood-gql/README.md) from the workspace root.
 
 ```sh
@@ -30,13 +64,16 @@ blood check
 blood --frozen build blood_gql.main --release -o /tmp/blood-gql
 ```
 
-Run the [example configuration](examples/graphql-client.json) in a disposable
-project, or use these same commands in your own [configured project](pkg/codegen/README.md#version-1-configuration).
+Run the [selectors](examples/selectors.json) and [named operations](examples/graphql-client.json)
+in a disposable project. Use the same commands with your own
+[configuration](pkg/codegen/README.md#version-1-configuration).
 
 ```sh
 project=$(mktemp -d)
-cp examples/graphql-client.json "$project/"
+cp examples/graphql-client.json examples/selectors.json "$project/"
 cp -R tests/fixtures/profile tests/fixtures/operations "$project/"
+/tmp/blood-gql generate --config "$project/selectors.json"
+/tmp/blood-gql check --config "$project/selectors.json"
 /tmp/blood-gql generate --config "$project/graphql-client.json"
 /tmp/blood-gql check --config "$project/graphql-client.json"
 python3 -B tests/consumers.py
@@ -44,10 +81,12 @@ python3 -B tests/consumers.py
 
 `check` is read-only and returns 1 for drift or 2 for an error. Review and
 commit the generated sources with their ownership inventory. Filter by
-`--target shop` or `--target edits`. The final command runs both examples
-in a fresh Git consumer with a recording transport. The optional
+`--target catalog` or `--target changes` for selectors and `--target shop`
+or `--target edits` for named operations. The final command runs the examples
+in fresh Git consumers with a recording transport. The optional
 `--shared-only` flag generates shared conversions for `operations`, `dsl`
-or `both`. The schema-wide DSL emitter remains planned.
+or `both`. Full `both` generation, subscriptions and incremental delivery
+remain outside this milestone.
 
 ## Runtime
 
@@ -83,7 +122,7 @@ Use Blood 0.0.20. See [Contributing](CONTRIBUTING.md) for the toolchain and depe
 sh tests/verify.sh
 ```
 
-Verification compiles full and shared output in runtime-only Git consumers and
+Verification compiles full and shared output in runtime-only, DSL-only and combined Git consumers and
 checks CLI drift, promotion, ownership and rollback. An isolated server executes
 the recorded Profile requests, and both typed consumers read the replies.
 No running endpoint or adjacent source repositories are required.

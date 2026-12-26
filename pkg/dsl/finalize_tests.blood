@@ -1,0 +1,33 @@
+namespace graphql_client_dsl
+
+priv struct Read {}
+
+priv fn plain(alias: str, member: str = "name") -> Pick<Read,str,Key<graphql_client.StringReader>> {
+    field(Read {}, .{ parent: "Read", name: member.clone(), key: alias.clone(), signature: "String!" },
+          graphql_client.StringReader {})
+}
+
+test "dsl finalizes a single query with no transport or variables" {
+    let schema = load_schema("schema { query: Read } type Read { name: String! }",[],.{})?
+    let op = finish(schema,.Query,"Simple",.{},plain("label"))?
+    assert op.request().document() == "query Simple { label: name }"
+    assert op.request().variables() == std.json.Value.parse("{}")?
+    assert inspect(op.reader()).coordinates.contains("Read.name")
+    let reply = graphql_client.decode_response(op,graphql_client.RawReply.json("{\"data\":{\"label\":\"A\"}}"))?
+    let name: str = graphql_client.require_data(reply)?.to_owned()
+    assert name == "A"
+}
+
+test "dsl conflicts names and invalid shape never reach a transport" {
+    let schema = load_schema("schema { query: Read } type Read { name: String! other: String! }",[],.{})?
+    provide { graphql_client.Recording([]) } {
+        assert (try finish(schema,.Query,"",.{},plain("key"))) is .Err(e) && e.stage == .Name
+        assert (try finish(schema,.Query,"Invalid",.{},plain("invalid )"))) is .Err(e) && e.code == "ALIAS"
+        assert (try finish(schema,.Subscription,"Bad",.{},plain("key"))) is .Err(e) && e.code == "SUBSCRIPTION"
+        assert (try finish(schema,.Query,"Bad",.{},plain("key","missing"))) is .Err(e) && e.stage == .Shape
+        let picks = select2(plain("label"),plain("label","other"))
+        let built = try finish(schema,.Query,"Conflict",.{},move picks)
+        assert built is .Err(e) && e.code == "FIELD_CONFLICT" && e.path == "label" && e.coordinate == "Read.other"
+        assert graphql_client.RecordingLog.request_count() == 0
+    }
+}

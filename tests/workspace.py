@@ -50,6 +50,15 @@ def runtime_workspace(dest):
     return dest / "sample"
 
 
+def dsl_workspace(dest):
+    """Stage only the two client libraries and resolve their pinned GraphQL dependency."""
+    copy_workspace(dest, [name for name in WORKSPACE_FILES
+                          if name.startswith(("pkg/runtime/", "pkg/dsl/")) and not name.endswith("_tests.blood")])
+    (dest / "workspace.blood").write_text('Workspace { members: ["pkg/runtime","pkg/dsl","sample"] }\n')
+    shutil.copytree(ROOT / ".blood/pkgs", dest / ".blood/pkgs")
+    return dest / "sample"
+
+
 def check_graphql_pin(lock):
     require(f'commit: "{GRAPHQL}"' in lock.read_text(),
             f"workspace: expected GraphQL revision {GRAPHQL}")

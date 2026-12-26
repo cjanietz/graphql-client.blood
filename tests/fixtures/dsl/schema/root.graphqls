@@ -1,0 +1,27 @@
+# PRIVATE_SCHEMA_COMMENT
+schema { query: Read subscription: Watch }
+directive @tag(label: String!, level: Int = 0) repeatable on QUERY | FIELD | INLINE_FRAGMENT
+directive @once(enabled: Boolean! = false) on FIELD
+directive @owner on OBJECT
+directive @defer on INLINE_FRAGMENT
+directive @stream on FIELD
+
+type Read {
+  viewer: User
+  lookup(id: ID!, note: String, notify: Boolean! = true, count: Int, tags: [String!]): User!
+  find(by: Lookup): Node
+  pets: [Pet!]!
+  nodes: [Node!]!
+  future: Future
+  nullable: [Int]
+  required: [Int]!
+  items: [Int!]
+  strict: [Int!]!
+  matrix: [[Int]!]!
+}
+type Mutation { dormant: String }
+type Watch { changed: User }
+type Api { notARoot: String! }
+type API { code: String }
+type Unused { token: Token }
+scalar Token

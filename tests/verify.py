@@ -10,6 +10,8 @@ from checks import (ROOT, CheckError, cache_packages, check_and_lint, fetch_lock
 from cli import verify_cli
 from codegen import verify_codegen
 from consumers import verify_consumers
+from dsl import verify_dsl
+from dsl_generation import verify_dsl_generation
 from example_generation import generate_examples
 from interop import stage_server, verify_server
 from operations import verify_operations
@@ -54,12 +56,16 @@ def verify(work):
         verify_types(work / "typechecks")
         for mode in ("debug", "release"):
             required_suite(workspace, "Runtime", mode, "graphql_client.runtime ", 30)
+    with stage("DSL composition"):
+        verify_dsl(work / "dsl", workspace)
+    with stage("Schema-only generation and DSL Git consumer"):
+        verify_dsl_generation(work / "selectors")
     with stage("Shared generation and runtime-only Git consumers"):
         verify_codegen(work / "codegen")
     with stage("Named operation generation and runtime-only Git consumer"):
         verify_operations(work / "operations")
     with stage("Offline command"):
-        verify_cli(work / "cli", work / "codegen/direct", work / "operations/direct")
+        verify_cli(work / "cli", work / "codegen/direct", work / "operations/direct", work / "selectors/direct")
     with stage("Publication and rollback"):
         verify_publication(work / "publication", work / "cli")
     with stage("Reference fixtures"):

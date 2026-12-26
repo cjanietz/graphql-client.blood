@@ -1,0 +1,23 @@
+namespace graphql_client_dsl
+
+priv struct Root {}
+
+priv fn column(alias: str) -> Pick<Root,str,Key<graphql_client.StringReader>> {
+    field(Root {}, .{ parent: "Read", name: "name", key: alias.clone(), signature: "String!" },
+          graphql_client.StringReader {})
+}
+
+test "dsl keeps repeated keys in selection order" {
+    let pick = select2(column("a"), column("a")).and(column("b"))
+    assert pick.selections().count() == 3 && pick.selections().key_at(2) == "b"
+    let data = std.json.Value.parse("{\"b\":\"last\",\"a\":\"first\"}")?
+    assert pick.reader().read(data)? == (("first","first"),"last")
+}
+
+test "dsl key reports the alias and group reports the object type" {
+    let pick = select2(column("label"), column("other"))
+    let data = std.json.Value.parse("{}")?
+    assert pick.reader().expected() == "Read!"
+    let result: Result<(str,str),graphql_client.DecodeError> = try pick.reader().read(data)
+    assert result is .Err(e) && e.path[0] is .Key("label") && e.expected == "String!"
+}

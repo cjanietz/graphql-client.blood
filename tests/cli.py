@@ -83,6 +83,7 @@ def command_checks(cli, root):
                  ("generate", SHARED, "--config", CONFIG, "--config", CONFIG),
                  ("generate", SHARED, "--target", "unknown")]:
         cli.call(root, *args, status=2, readonly=root, expect=("usage",))
+    configure(root, target(mode="both", documents=["unused.graphql"]))
     for verb in ("generate", "check"):
         cli.call(root, verb, status=2, readonly=root, expect=("unavailable", SHARED))
         cli.call(root.parent, verb, "--config", str(config), "--target", "shop",
@@ -110,7 +111,7 @@ def command_checks(cli, root):
     cli.call(root, "generate", SHARED, "--target", "shop", expect=("shop", "shared", "created"))
     cli.call(root.parent, "check", "--config", str(config), SHARED, expect=("shop", "shared"))
     cli.call(root, "check", SHARED, readonly=root, expect=("shop", "shared"))
-    cli.call(root, "check", status=2, readonly=root, expect=("unavailable", SHARED))
+    cli.call(root, "check", status=1, readonly=root, expect=("full drift", "dsl/api.blood"))
 
 
 def discovery_checks(cli, root):
@@ -199,6 +200,10 @@ def documented_examples(cli, root):
             cli.call(root, "check", *args, status=1, readonly=project_dir, expect=("missing",))
             cli.call(root, "generate", *args, expect=(item["name"], item["out"], "shared"))
             cli.call(root, "check", *args, readonly=project_dir, expect=("current",))
+            if item["mode"] == "dsl":
+                cli.call(root, "check", *args[:-1], status=1, readonly=project_dir, expect=("dsl/api.blood",))
+                cli.call(root, "generate", *args[:-1], expect=("full generated",))
+                cli.call(root, "check", *args[:-1], readonly=project_dir, expect=("full current",))
         cli.call(project_dir, "check", SHARED, readonly=project_dir, expect=("current",))
 
 
@@ -299,15 +304,17 @@ def operation_checks(cli, root, direct):
         if direct:
             require(current == sources(direct / (label + "_json")), f"{label}: snapshot differs from library")
 
-    for mode in ("dsl", "both"):
-        unavailable = target("later", mode=mode, schema=["schema/introspection.json"],
-                             documents=[] if mode == "dsl" else ["operations/**/*.graphql"])
-        configure(app, dict(shop, schema=["schema/introspection.json"]), unavailable)
-        for verb in ("generate", "check"):
-            cli.call(root, verb, *args, status=2, readonly=app, expect=("later", "unavailable", SHARED))
-            cli.call(root, verb, *args, "--target", "shop", readonly=app, expect=("shop full current",))
-        cli.call(root, "generate", *args, SHARED, "--target", "later", expect=("later shared",))
-        cli.call(root, "check", *args, SHARED, readonly=app, expect=("later shared current", "shop shared current"))
+    unavailable = target("later", mode="both", schema=["schema/introspection.json"],
+                         documents=["operations/**/*.graphql"])
+    configure(app, dict(shop, schema=["schema/introspection.json"]), unavailable)
+    for verb in ("generate", "check"):
+        cli.call(root, verb, *args, status=2, readonly=app, expect=("later", "unavailable", SHARED))
+        cli.call(root, verb, *args, "--target", "shop", readonly=app, expect=("shop full current",))
+    cli.call(root, "generate", *args, SHARED, "--target", "later", expect=("later shared",))
+    cli.call(root, "check", *args, SHARED, readonly=app, expect=("later shared current", "shop shared current"))
+    configure(app, dict(shop, schema=["schema/introspection.json"]), dict(unavailable, mode="dsl", documents=[]))
+    cli.call(root, "generate", *args, expect=("later full generated", "shop full current"))
+    cli.call(root, "check", *args, readonly=app, expect=("later full current", "shop full current"))
 
 
 def last_good_operations(cli, root, mode):
@@ -347,12 +354,13 @@ def last_good_operations(cli, root, mode):
     require(lock.read_bytes() == original, f"Last good consumer {mode}: lockfile changed")
 
 
-def verify_cli(dest, direct=None, operations=None):
+def verify_cli(dest, direct=None, operations=None, selectors=None):
+    from dsl_publication import dsl_checks, last_good_selectors
     copy_workspace(dest)
     shutil.copytree(ROOT / ".blood/pkgs", dest / ".blood/pkgs")
     run(dest, "blood", "check")
     for mode in ("debug", "release"):
-        required_suite(dest, "CLI inventory", mode, "blood_gql.cli ", 4)
+        required_suite(dest, "CLI inventory", mode, "blood_gql.cli ", 5)
         exe = dest / f"blood-gql-{mode}"
         build_cli(dest, exe, mode)
         runner = Runner(exe)
@@ -362,10 +370,12 @@ def verify_cli(dest, direct=None, operations=None):
         documented_examples(runner, dest / mode / "examples")
         nested_package(runner, dest / mode / "nested", mode)
         operation_checks(runner, dest / mode / "operations", operations)
+        dsl_checks(runner, dest / mode / "selectors", selectors)
         last_good_operations(runner, dest / mode / "last-good", mode)
+        last_good_selectors(runner, dest / mode / "last-good-selectors", mode)
         if direct:
             direct_parity(runner, dest / mode / "parity", direct)
-        process_count("CLI", mode, runner.count, 109 if direct else 97)
+        process_count("CLI", mode, runner.count, 154 if direct else 142)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "targets": [
+    {
+      "name": "catalog",
+      "namespace": "sample.catalog",
+      "mode": "dsl",
+      "schema": ["profile/schema/*.graphqls"],
+      "out": "generated/catalog"
+    },
+    {
+      "name": "changes",
+      "namespace": "sample.changes",
+      "mode": "dsl",
+      "schema": ["operations/schema/*.graphqls"],
+      "out": "generated/changes"
+    }
+  ]
+}

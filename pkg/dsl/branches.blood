@@ -1,0 +1,75 @@
+namespace graphql_client_dsl
+
+pub enum Branch<T> { Matched(T), Other(str) }
+
+pub struct Case<R> {
+    priv object: str
+    priv reader: ObjectReader<R>
+}
+
+impl<T,R: Projection<T>> Projection<Branch<T>> for Case<R> {
+    fn project(reader: Self, data: std.json.Value, typename: str) -> Branch<T> fails { graphql_client.DecodeError } {
+        if reader.object != typename { return .Other(typename.clone()) }
+        .Matched(reader.reader.read(data)?)
+    }
+}
+
+pub fn branch<P,C,T,R: Projection<T>>(scope: P, parent: str, object: str, limits: Limits,
+        move child: Pick<C,T,R>) -> Pick<P,Branch<T>,Case<R>> {
+    let member = Field { parent: parent.clone(), name: object.clone(), key: "", signature: "", limits }
+    let tree = wrap(move member,move child.tree,true)
+    .{ tree: move tree, reader: .{ parent: parent.clone(), projection: .{
+        object: object.clone(), reader: move child.reader
+    } } }
+}
+
+/// Attach discriminator keys in the same object preorder used for syntax.
+/// Leaf readers have no nested objects to bind.
+pub trait BindTags {
+    fn bind_tags(mut reader: Self, keys: Vec<str>, mut cursor: u64) {}
+}
+
+impl BindTags for graphql_client.StringReader {}
+impl BindTags for graphql_client.IntReader {}
+impl BindTags for graphql_client.IdReader {}
+impl BindTags for graphql_client.BooleanReader {}
+impl BindTags for graphql_client.FloatReader {}
+
+impl<R: BindTags> BindTags for graphql_client.Nullable<R> {
+    fn bind_tags(mut reader: Self, keys: Vec<str>, mut cursor: u64) {
+        reader.child.bind_tags(keys,mut cursor)
+    }
+}
+
+impl<R: BindTags> BindTags for graphql_client.ListReader<R> {
+    fn bind_tags(mut reader: Self, keys: Vec<str>, mut cursor: u64) {
+        reader.item.bind_tags(keys,mut cursor)
+    }
+}
+
+impl<R: BindTags> BindTags for Key<R> {
+    fn bind_tags(mut reader: Self, keys: Vec<str>, mut cursor: u64) {
+        reader.child.bind_tags(keys,mut cursor)
+    }
+}
+
+impl<R: BindTags> BindTags for When<R> {
+    fn bind_tags(mut reader: Self, keys: Vec<str>, mut cursor: u64) {
+        reader.reader.bind_tags(keys,mut cursor)
+    }
+}
+
+impl<R: BindTags> BindTags for Case<R> {
+    fn bind_tags(mut reader: Self, keys: Vec<str>, mut cursor: u64) {
+        reader.reader.projection.bind_tags(keys,mut cursor)
+    }
+}
+
+impl<R: BindTags> BindTags for ObjectReader<R> {
+    fn bind_tags(mut reader: Self, keys: Vec<str>, mut cursor: u64) {
+        if cursor >= keys.len() { cursor = keys.len()+1; return }
+        reader.tag = keys[cursor].clone()
+        cursor += 1
+        reader.projection.bind_tags(keys,mut cursor)
+    }
+}

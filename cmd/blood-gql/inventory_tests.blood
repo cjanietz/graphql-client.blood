@@ -57,3 +57,24 @@ test "cli inventory full output protects nested paths, roles, versions and hashe
         assert (try parse_inventory(bad,"shop")).is_err()
     }
 }
+
+
+test "cli inventory complete DSL scope owns portable nested selectors only" {
+    let item = Prepared { name: "shop", out: "gen", full: true, dsl: true, files: [
+        .{ path: "scalars.blood", text: "shared" }, .{ path: "dsl/schema.blood", text: "schema" },
+        .{ path: "dsl/selections.blood", text: "groups" }, .{ path: "dsl/api.blood", text: "api" },
+        .{ path: "dsl/user.blood", text: "user" }
+    ] }
+    let text = inventory(item)
+    let parsed = parse_inventory(text,"shop",true)?
+    assert parsed.full && parsed.dsl && parsed.hashes.len() == 5
+    assert (try parse_inventory(text,"shop")).is_err()
+    for path in ["../user.blood","dsl/user/a.blood","dsl/package.blood","dsl/../x.blood","dsl/USER.blood",
+                 "dsl/aux.blood","dsl/let.blood","dsl/schema.blood","operations/user.blood","dsl/workspace.blood"] {
+        assert (try parse_inventory(text.replace("dsl/user.blood",path),"shop",true)).is_err()
+    }
+    for bad in [text.replace("\"role\":\"dsl\"","\"role\":\"shared\""),text.replace("\"scope\":\"dsl\"","\"scope\":\"full\""),
+                text.replace("\"printer\":1","\"printer\":2"),text.replace("dsl/api.blood","dsl/base.blood")] {
+        assert (try parse_inventory(bad,"shop",true)).is_err()
+    }
+}

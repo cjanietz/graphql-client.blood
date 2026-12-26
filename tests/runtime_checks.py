@@ -6,12 +6,12 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from checks import ROOT, CheckError, blood_json, check_and_lint, rejected, require, required_suite, test_suite
+from checks import ROOT, CheckError, blood_json, check_and_lint, rejected, require, required_suite, run, test_suite
 from example_generation import install_examples
 from interop import verify_server
 from profile import compare_request
 from reference import PROFILE, expected, read_json
-from workspace import copy_workspace, runtime_workspace
+from workspace import dsl_workspace, runtime_workspace
 
 CONSUMERS = ("named", "projection")
 HOST = ROOT / "tests/runtime"
@@ -24,17 +24,14 @@ def stage_consumer(dest, name, mode, generated=None):
         app = runtime_workspace(dest)
         dependencies = ["graphql_client"]
     else:
-        copy_workspace(dest)
-        shutil.copytree(ROOT / ".blood/pkgs", dest / ".blood/pkgs")
-        app = dest / "pkg/sample"
-        dependencies = ["graphql", "graphql_client"]
-        for filename in ("root.graphqls", "posts.graphqls"):
-            shutil.copyfile(PROFILE / "schema" / filename, dest / filename)
-    shutil.copytree(HOST / name, app)
+        app = dsl_workspace(dest)
+        dependencies = ["graphql_client_dsl"]
+    shutil.copytree(HOST / name, app, dirs_exist_ok=True)
     shutil.copyfile(HOST / "host_tests.blood", app / "host_tests.blood")
     shutil.copyfile(ROOT / "examples" / f"{name}.blood.example", app / "producer.blood")
-    if name == "named":
-        install_examples(app, mode, ("shop",), generated)
+    install_examples(app, mode, ("shop",) if name == "named" else ("catalog",), generated)
+    if name == "projection":
+        run(dest, "blood", "pkg", "lock", "--offline")
     (dest / "exchange").mkdir()
     check_and_lint(dest, name)
     info = blood_json(dest, "pkg", "info", "sample")
@@ -59,7 +56,9 @@ def observations(exchange, label):
 def verify_runtime_consumer(dest, name, mode, generated=None):
     label = f"{name} {mode}"
     stage_consumer(dest, name, mode, generated)
-    required_suite(dest, name, mode, "sample.consumer ", 6 if name == "projection" else 5)
+    required_suite(dest, name, mode, "sample.consumer ", 6 if name == "named" else 7)
+    if name == "projection":
+        required_suite(dest, "Projection examples", mode, "sample.projection example ", 2)
     exchange = dest / "exchange"
     request = observations(exchange, label)
     damaged = dest / "damaged"

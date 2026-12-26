@@ -1,0 +1,75 @@
+namespace sample
+
+test "dsl composition ordered groups and nested pair" {
+    let u = shop.User {}
+    let data = std.json.Value.parse("{\"f\":\"6\",\"e\":\"5\",\"d\":\"4\",\"c\":\"3\",\"b\":\"2\",\"a\":\"1\",\"g\":\"7\"}")?
+    let one = u.name("a")
+    let two = graphql_client_dsl.select2(u.name("a"), u.name("b"))
+    let three = shop.select3(u.name("a"), u.name("b"), u.name("c"))
+    let four = graphql_client_dsl.select4(u.name("a"), u.name("b"), u.name("c"), u.name("d"))
+    let five = graphql_client_dsl.select5(u.name("a"), u.name("b"), u.name("c"), u.name("d"), u.name("e"))
+    let six = graphql_client_dsl.select6(u.name("a"), u.name("b"), u.name("c"), u.name("d"), u.name("e"), u.name("f"))
+    let first: str = one.reader().read(data)?
+    assert first == "1"
+    assert two.reader().read(data)? == ("1","2")
+    assert three.reader().read(data)? == ("1","2","3")
+    assert four.reader().read(data)? == ("1","2","3","4")
+    let t5 = five.reader().read(data)?
+    assert t5.0 == "1" && t5.1 == "2" && t5.2 == "3" && t5.3 == "4" && t5.4 == "5"
+    let t6 = six.reader().read(data)?
+    assert t6.0 == "1" && t6.1 == "2" && t6.2 == "3" && t6.3 == "4" && t6.4 == "5" && t6.5 == "6"
+    let seven = six.and(u.name("g"))
+    let paired: ((str,str,str,str,str,str),str) = seven.reader().read(data)?
+    assert paired.0.0 == "1" && paired.0.5 == "6" && paired.1 == "7"
+    assert seven.selections().count() == 7
+    let keys = ["a","b","c","d","e","f","g"]
+    for i in 0..keys.len() { assert seven.selections().key_at(i) == keys[i] }
+}
+
+struct Counts { queries: u64 = 0, users: u64 = 0, posts: u64 = 0 }
+
+fn columns(u: shop.User, label: str, mut counts: Counts)
+        -> graphql_client_dsl.Pick<shop.User,(str,Option<str>,Vec<str>),graphql_client_dsl.Group3<
+            graphql_client_dsl.Key<graphql_client.StringReader>,
+            graphql_client_dsl.Key<graphql_client.Nullable<graphql_client.StringReader>>,
+            graphql_client_dsl.Key<graphql_client.ListReader<graphql_client_dsl.ObjectReader<graphql_client_dsl.Key<graphql_client.StringReader>>>>>> {
+    shop.select3(
+        u.name(),
+        u.nickname(label),
+        u.posts(.{ first: 3 }) { p =>
+            counts.posts += 1
+            p.title()
+        }
+    )
+}
+
+test "dsl composition projects once and reads repeatedly" {
+    let counts = Counts {}
+    let api = shop.Api {}
+    let a = api.query("Profile") { q =>
+        counts.queries += 1
+        q.user(.{ id: "42" }) { u =>
+            counts.users += 1
+            columns(u, "label", mut counts)
+        }
+    }
+    let b = api.query("Profile") { q =>
+        counts.queries += 1
+        q.user(.{ id: "43" }) { u =>
+            counts.users += 1
+            columns(u, "other", mut counts)
+        }
+    }
+    assert counts.queries == 2 && counts.users == 2 && counts.posts == 2
+    let data = std.json.Value.parse("{\"user\":{\"name\":\"Ada\",\"label\":null,\"other\":\"B\",\"posts\":[{\"title\":\"A\"}]}}")?
+    for _ in 0..2 {
+        let swapped: Option<(str,Option<str>,Vec<str>)> = b.reader().read(data)?
+        let normal: Option<(str,Option<str>,Vec<str>)> = a.reader().read(data)?
+        assert swapped is .Some(v) && v.1 is .Some("B")
+        assert normal is .Some(n) && n.0 == "Ada" && n.1 is .None && n.2[0] == "A"
+    }
+    assert counts.queries == 2 && counts.users == 2 && counts.posts == 2
+    let single = api.query("Name") { q => q.user(.{ id: "42" }) { u => u.name() } }
+    let name: Option<str> = single.reader().read(data)?
+    assert name is .Some("Ada")
+}

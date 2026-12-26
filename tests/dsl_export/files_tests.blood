@@ -1,0 +1,10 @@
+namespace dsl_export
+
+test "write generated selectors from memory" {
+    provide { std.sys.Host } {
+        for label in ["profile","profile_json","updates","updates_json","models","models_json","bindings","writes","defaults"] {
+            let .Ok(g) = graphql_client_codegen.export_dsl(label) else { assert false; return }
+            for f in g.files { std.sys.write_text("direct/$label/${f.path}",f.text)? }
+        }
+    }
+}

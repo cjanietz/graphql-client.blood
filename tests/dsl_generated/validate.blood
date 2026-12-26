@@ -1,0 +1,10 @@
+namespace sample
+
+// Independent minimal schema, outside the API's embedded data and indexes.
+fn validate_export(document: str, sdl: str) needs { std.test.Asserts } {
+    let inputs: Vec<graphql.SourceInput> = [.{ name: "independent.graphqls", text: sdl.clone() }]
+    let .Ok(sources) = move graphql.load_sources(inputs,.{},5) else { assert false; return }
+    let .Ok(schema) = move graphql.schema.compile(move sources,.{}) else { assert false; return }
+    let .Ok(parsed) = move graphql.parse(document) else { assert false; return }
+    assert graphql.validate.document(schema.view(),.Detached(parsed.root),.{}).is_ok()
+}

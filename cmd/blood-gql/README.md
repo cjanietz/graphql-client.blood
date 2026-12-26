@@ -32,10 +32,25 @@ generated/shop/
 
 Inputs, enums and other shared conversions get their own files when needed.
 Each operation owns a typed result, reader, factory and any variable bindings.
+For `mode: "dsl"` omit `documents` or use an empty list. The command generates
+the shared conversions, an API with the schema's query and mutation roots,
+validation data and one selector scope per composite type. For example, save
+the second [configuration](../../pkg/codegen/README.md#version-1-configuration)
+as `selectors.json` in the same scratch directory.
+
+```sh
+/tmp/blood-gql generate --config selectors.json --target admin
+/tmp/blood-gql check --config selectors.json --target admin
+```
+
+Install the [DSL](../../pkg/dsl/README.md) and compile all the generated
+`.blood` files, including those under `generated/admin/dsl/`. The schema
+and configuration stay on the generation side.
+
 Add `--shared-only` to either command for shared types and conversions in
-`operations`, `dsl` or `both` mode. The full DSL and combined emitters are
-unavailable. A batch that requests either exits 2 before publication. Select
-one operations target with `--target` to generate it independently.
+`operations`, `dsl` or `both` mode. Full `both` output remains unavailable.
+A batch requesting it exits 2 before publication. Select a supported target
+with `--target` to generate it independently.
 
 | Exit status | Meaning |
 | --- | --- |
@@ -62,10 +77,13 @@ compiler or application code is used.
 ## Reviewing and recovering output
 
 Commit the generated sources with `.blood-gql-files.json`. Shared-only output
-uses version 1. Full output uses version 2 with scope `full`, generator
-compatibility version 1 and GraphQL printer version 1. It records the target
-name and a sorted list of source paths, roles (`shared` or `operation`) and
-BLAKE3 hashes over exact bytes. A file is owned only when its
+uses version 1. Full output uses version 2 with generator compatibility
+version 1 and GraphQL printer version 1. Operations use scope `full` and roles
+`shared` and `operation`. Selectors use scope `dsl` and roles `shared` and `dsl`.
+Each directory has one inventory recording the target name, scope, sorted
+paths, roles and BLAKE3 hashes over exact bytes. Changing between full modes
+requires a separate output directory or retiring the old target first.
+A file is owned only when its
 inventory entry, hash and generated marker agree. An identical but unowned file
 still causes a conflict. Review local edits and move them aside before regenerating.
 A valid inventory lets generation repair missing files. If the inventory was lost,
@@ -86,15 +104,28 @@ The first full check reports the missing operations and exits 1.
 /tmp/blood-gql check --target shop
 ```
 
-Review the new operation files and inventory together. Promotion preserves
-unchanged sources. After promotion a `--shared-only` check covers just the
-shared subset. It can pass while operation documents have changed. A current
+For selectors, start with the same fixture in a fresh directory and the
+`selectors.json` file above. Save the version 1 output after the first command.
+The first full check reports the missing `dsl/` files and exits 1.
+
+```sh
+/tmp/blood-gql generate --config selectors.json --target admin --shared-only
+/tmp/blood-gql check --config selectors.json --target admin
+/tmp/blood-gql generate --config selectors.json --target admin
+/tmp/blood-gql check --config selectors.json --target admin
+/tmp/blood-gql check --config selectors.json --target admin --shared-only
+```
+
+Review the new files and inventory together. Promotion preserves unchanged
+sources. After promotion a `--shared-only` check covers shared freshness.
+It can pass while selectors or documents have changed. An edited, owned
+selector still causes an ownership error. A current
 shared generation leaves the full inventory intact. A shared-only update that
 would change this subset exits 2. Run full generation to keep the readers and
 conversions in sync.
 
 To undo promotion, check the full tree, verify the recorded hashes and markers
-and remove only the newly owned operation files. Restore the previously saved
+and remove only the newly owned `dsl/` or `operations/` files. Restore the previously saved
 shared files and matching inventory together with the previous caller and CI
 command. Keep unrelated files. Run `check --shared-only` against the original
 inputs to verify restoration.

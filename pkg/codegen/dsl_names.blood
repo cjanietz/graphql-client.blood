@@ -1,0 +1,112 @@
+namespace graphql_client_codegen
+
+priv struct DslNames {
+    symbols: Symbols
+    paths: Symbols
+    handles: Map<str,u64> = Map.new<str,u64>()
+    variables: Vec<DslVariable> = []
+}
+
+// The complete wire signature is the identity, even where multiple positions
+// use the same host language type (ID and String, for example).
+priv fn variable_name(mut names: DslNames, mut item: DslValue) {
+    let sig = item.signature
+    if names.handles.lookup(sig) is .Some(id) {
+        item.handle = names.variables[id].value.handle.clone()
+        item.encoder = names.variables[id].value.encoder.clone()
+        return
+    }
+    let base = spelling(item.member.named_type,false)
+    for _ in item.member.items { base.push("_list") }
+    if item.member.nullable { base.push("_nullable") }
+    let marker = names.symbols.take("${spelling(base,true)}Variable",sig,"handle")
+    item.handle = move marker
+    item.encoder = names.symbols.take("encode_${base}_variable",sig,"encodeVariable")
+    names.handles.insert(sig.clone(),names.variables.len())
+    let factory = names.symbols.take("${base}_variable",sig,"variable")
+    names.variables.push(.{ value: item.clone(), factory: move factory })
+}
+
+priv fn argument_names(mut args: DslArguments, prefix: str, coordinate: str, mut names: DslNames) {
+    if args.values.is_empty() { return }
+    let base = spelling(prefix,false)
+    args.record = names.symbols.take("${prefix}Args",coordinate,"arguments")
+    args.bindings = names.symbols.take("${prefix}Bindings",coordinate,"bindings")
+    args.encode = names.symbols.take("encode_${base}_args",coordinate,"encodeArgs")
+    args.bind = names.symbols.take("bind_${base}_args",coordinate,"bindArgs")
+    let fields = Symbols {}
+    for arg in mut args.values {
+        let wire = arg.member.wire
+        arg.member.name = fields.take(spelling(wire,false),"$coordinate($wire:)","argument")
+        variable_name(mut names,mut arg)
+    }
+}
+
+priv fn scope_names(mut d: DslType, mut names: DslNames) {
+    let stem = spelling(d.wire,false)
+    if stem.len() > 128 { stem = "scope_${std.enc.hex_32(std.hash.blake3(std.bytes.of_str(d.wire)))}" }
+    d.file = "dsl/${names.paths.take(stem,d.wire,"scopeFile")}.blood"
+    let prefix = spelling(d.wire,true)
+    d.scope = names.symbols.take("${prefix}Fields",d.wire,"scope")
+    let methods = Symbols {}
+    for key in ["clone","copy","and","include_if","skip_if","select2","select3","select4","select5","select6"] {
+        methods.assigned.insert(key.clone(),true)
+    }
+    d.typename = methods.take("typename","${d.wire}.__typename","typename")
+    for item in mut d.cases {
+        let wire = item.wire
+        item.method = methods.take("on_${spelling(wire,false)}","${d.wire}<$wire>","case")
+    }
+    for field in mut d.fields {
+        let wire = field.value.member.wire
+        let coordinate = "${d.wire}.$wire"
+        let base = spelling(wire,false)
+        field.method = methods.take(base,coordinate,"field")
+        if !field.args.values.is_empty() {
+            field.bound = methods.take("${base}_bound",coordinate,"bound")
+            let argument_prefix = "$prefix${spelling(wire,true)}"
+            argument_names(mut field.args,argument_prefix,coordinate,mut names)
+        }
+    }
+}
+
+fn executable_directive(d: DslDirective) -> bool {
+    for site in d.locations {
+        if site == "QUERY" || site == "MUTATION" || site == "FIELD" || site == "INLINE_FRAGMENT" { return true }
+    }
+    false
+}
+
+fn name_dsl(mut s: DslSchema, move symbols: Symbols) {
+    let names = DslNames { symbols: move symbols, paths: path_symbols() }
+    for key in ["api","arguments","schema","directives","selections","readers","variables"] {
+        names.paths.assigned.insert(key.clone(),true)
+    }
+    for key in ["graphql","graphql_client","graphql_client_dsl","std"] {
+        names.symbols.assigned.insert(key.clone(),true)
+    }
+    s.api = names.symbols.take("Api","schema","api")
+    s.schema_fn = names.symbols.take("validation_schema","schema","validation")
+    for i in 2..7 { s.groups.push(names.symbols.take("select$i","schema","group$i")) }
+    for i in 0..s.types.len() {
+        if s.types[i].composite { scope_names(mut s.types[i],mut names) }
+        else if s.types[i].keyword == "scalar" || s.types[i].keyword == "enum" {
+            let wire = s.types[i].wire
+            let reader = names.symbols.take("${spelling(wire,true)}Reader",wire,"dslReader")
+            s.types[i].reader = move reader
+        }
+    }
+    for i in 0..s.directives.len() {
+        if !executable_directive(s.directives[i]) { continue }
+        let wire = s.directives[i].wire
+        let coordinate = "@$wire"
+        let name = names.symbols.take("at_${spelling(wire,false)}",coordinate,"directive")
+        if !s.directives[i].args.values.is_empty() {
+            s.directives[i].bound = names.symbols.take("${name}_bound",coordinate,"directiveBindings")
+        }
+        let prefix = "${spelling(wire,true)}Directive"
+        s.directives[i].method = move name
+        argument_names(mut s.directives[i].args,prefix,coordinate,mut names)
+    }
+    s.variables = move names.variables
+}

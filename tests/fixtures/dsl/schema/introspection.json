@@ -1,0 +1,762 @@
+{
+  "data": {
+    "__schema": {
+      "queryType": {
+        "name": "Read"
+      },
+      "mutationType": null,
+      "subscriptionType": {
+        "name": "Watch"
+      },
+      "types": [
+        {
+          "name": "Read",
+          "kind": "OBJECT",
+          "fields": [
+            {
+              "name": "viewer",
+              "type": {
+                "name": "User",
+                "kind": "OBJECT"
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "lookup",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "User",
+                  "kind": "OBJECT"
+                }
+              },
+              "args": [
+                {
+                  "name": "id",
+                  "type": {
+                    "kind": "NON_NULL",
+                    "ofType": {
+                      "name": "ID",
+                      "kind": "SCALAR"
+                    }
+                  },
+                  "defaultValue": null,
+                  "isDeprecated": false
+                },
+                {
+                  "name": "note",
+                  "type": {
+                    "name": "String",
+                    "kind": "SCALAR"
+                  },
+                  "defaultValue": null,
+                  "isDeprecated": false
+                },
+                {
+                  "name": "notify",
+                  "type": {
+                    "kind": "NON_NULL",
+                    "ofType": {
+                      "name": "Boolean",
+                      "kind": "SCALAR"
+                    }
+                  },
+                  "defaultValue": "true",
+                  "isDeprecated": false
+                },
+                {
+                  "name": "count",
+                  "type": {
+                    "name": "Int",
+                    "kind": "SCALAR"
+                  },
+                  "defaultValue": null,
+                  "isDeprecated": false
+                },
+                {
+                  "name": "tags",
+                  "type": {
+                    "kind": "LIST",
+                    "ofType": {
+                      "kind": "NON_NULL",
+                      "ofType": {
+                        "name": "String",
+                        "kind": "SCALAR"
+                      }
+                    }
+                  },
+                  "defaultValue": null,
+                  "isDeprecated": false
+                }
+              ],
+              "isDeprecated": false
+            },
+            {
+              "name": "find",
+              "type": {
+                "name": "Node",
+                "kind": "INTERFACE"
+              },
+              "args": [
+                {
+                  "name": "by",
+                  "type": {
+                    "name": "Lookup",
+                    "kind": "INPUT_OBJECT"
+                  },
+                  "defaultValue": null,
+                  "isDeprecated": false
+                }
+              ],
+              "isDeprecated": false
+            },
+            {
+              "name": "pets",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "kind": "LIST",
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "ofType": {
+                      "name": "Pet",
+                      "kind": "UNION"
+                    }
+                  }
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "nodes",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "kind": "LIST",
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "ofType": {
+                      "name": "Node",
+                      "kind": "INTERFACE"
+                    }
+                  }
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "future",
+              "type": {
+                "name": "Future",
+                "kind": "INTERFACE"
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "nullable",
+              "type": {
+                "kind": "LIST",
+                "ofType": {
+                  "name": "Int",
+                  "kind": "SCALAR"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "required",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "kind": "LIST",
+                  "ofType": {
+                    "name": "Int",
+                    "kind": "SCALAR"
+                  }
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "items",
+              "type": {
+                "kind": "LIST",
+                "ofType": {
+                  "kind": "NON_NULL",
+                  "ofType": {
+                    "name": "Int",
+                    "kind": "SCALAR"
+                  }
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "strict",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "kind": "LIST",
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "ofType": {
+                      "name": "Int",
+                      "kind": "SCALAR"
+                    }
+                  }
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "matrix",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "kind": "LIST",
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "ofType": {
+                      "kind": "LIST",
+                      "ofType": {
+                        "name": "Int",
+                        "kind": "SCALAR"
+                      }
+                    }
+                  }
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            }
+          ],
+          "interfaces": []
+        },
+        {
+          "name": "Mutation",
+          "kind": "OBJECT",
+          "fields": [
+            {
+              "name": "dormant",
+              "type": {
+                "name": "String",
+                "kind": "SCALAR"
+              },
+              "args": [],
+              "isDeprecated": false
+            }
+          ],
+          "interfaces": []
+        },
+        {
+          "name": "Watch",
+          "kind": "OBJECT",
+          "fields": [
+            {
+              "name": "changed",
+              "type": {
+                "name": "User",
+                "kind": "OBJECT"
+              },
+              "args": [],
+              "isDeprecated": false
+            }
+          ],
+          "interfaces": []
+        },
+        {
+          "name": "Api",
+          "kind": "OBJECT",
+          "fields": [
+            {
+              "name": "notARoot",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "String",
+                  "kind": "SCALAR"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            }
+          ],
+          "interfaces": []
+        },
+        {
+          "name": "API",
+          "kind": "OBJECT",
+          "fields": [
+            {
+              "name": "code",
+              "type": {
+                "name": "String",
+                "kind": "SCALAR"
+              },
+              "args": [],
+              "isDeprecated": false
+            }
+          ],
+          "interfaces": []
+        },
+        {
+          "name": "Unused",
+          "kind": "OBJECT",
+          "fields": [
+            {
+              "name": "token",
+              "type": {
+                "name": "Token",
+                "kind": "SCALAR"
+              },
+              "args": [],
+              "isDeprecated": false
+            }
+          ],
+          "interfaces": []
+        },
+        {
+          "name": "Token",
+          "kind": "SCALAR"
+        },
+        {
+          "name": "Node",
+          "kind": "INTERFACE",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "name": "ID",
+                "kind": "SCALAR"
+              },
+              "args": [],
+              "isDeprecated": false
+            }
+          ],
+          "interfaces": [],
+          "possibleTypes": [
+            {
+              "name": "User",
+              "kind": "OBJECT"
+            },
+            {
+              "name": "Dog",
+              "kind": "OBJECT"
+            },
+            {
+              "name": "Cat",
+              "kind": "OBJECT"
+            }
+          ]
+        },
+        {
+          "name": "Future",
+          "kind": "INTERFACE",
+          "fields": [
+            {
+              "name": "code",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "String",
+                  "kind": "SCALAR"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            }
+          ],
+          "interfaces": [],
+          "possibleTypes": []
+        },
+        {
+          "name": "User",
+          "kind": "OBJECT",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "ID",
+                  "kind": "SCALAR"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "name",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "String",
+                  "kind": "SCALAR"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "manager",
+              "type": {
+                "name": "User",
+                "kind": "OBJECT"
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "userID",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "String",
+                  "kind": "SCALAR"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "user_id",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "String",
+                  "kind": "SCALAR"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "match",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "String",
+                  "kind": "SCALAR"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "select2",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "String",
+                  "kind": "SCALAR"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "nickname",
+              "type": {
+                "name": "String",
+                "kind": "SCALAR"
+              },
+              "args": [],
+              "isDeprecated": false
+            }
+          ],
+          "interfaces": [
+            {
+              "name": "Node",
+              "kind": "INTERFACE"
+            }
+          ]
+        },
+        {
+          "name": "Dog",
+          "kind": "OBJECT",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "ID",
+                  "kind": "SCALAR"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "bark",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "String",
+                  "kind": "SCALAR"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "display",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "String",
+                  "kind": "SCALAR"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            }
+          ],
+          "interfaces": [
+            {
+              "name": "Node",
+              "kind": "INTERFACE"
+            }
+          ]
+        },
+        {
+          "name": "Cat",
+          "kind": "OBJECT",
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "name": "ID",
+                "kind": "SCALAR"
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "meow",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "String",
+                  "kind": "SCALAR"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "display",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "String",
+                  "kind": "SCALAR"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            }
+          ],
+          "interfaces": [
+            {
+              "name": "Node",
+              "kind": "INTERFACE"
+            }
+          ]
+        },
+        {
+          "name": "Pet",
+          "kind": "UNION",
+          "possibleTypes": [
+            {
+              "name": "Dog",
+              "kind": "OBJECT"
+            },
+            {
+              "name": "Cat",
+              "kind": "OBJECT"
+            }
+          ]
+        },
+        {
+          "name": "Lookup",
+          "kind": "INPUT_OBJECT",
+          "isOneOf": true,
+          "inputFields": [
+            {
+              "name": "id",
+              "type": {
+                "name": "ID",
+                "kind": "SCALAR"
+              },
+              "defaultValue": null,
+              "isDeprecated": false
+            },
+            {
+              "name": "slug",
+              "type": {
+                "name": "String",
+                "kind": "SCALAR"
+              },
+              "defaultValue": null,
+              "isDeprecated": false
+            }
+          ]
+        },
+        {
+          "name": "Defaults",
+          "kind": "INPUT_OBJECT",
+          "isOneOf": false,
+          "inputFields": [
+            {
+              "name": "a",
+              "type": {
+                "name": "String",
+                "kind": "SCALAR"
+              },
+              "defaultValue": null,
+              "isDeprecated": false
+            },
+            {
+              "name": "b",
+              "type": {
+                "name": "String",
+                "kind": "SCALAR"
+              },
+              "defaultValue": "null",
+              "isDeprecated": false
+            },
+            {
+              "name": "c",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "Boolean",
+                  "kind": "SCALAR"
+                }
+              },
+              "defaultValue": "false",
+              "isDeprecated": false
+            },
+            {
+              "name": "d",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "kind": "LIST",
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "ofType": {
+                      "kind": "LIST",
+                      "ofType": {
+                        "name": "Int",
+                        "kind": "SCALAR"
+                      }
+                    }
+                  }
+                }
+              },
+              "defaultValue": "[[1,null],[]]",
+              "isDeprecated": false
+            }
+          ]
+        }
+      ],
+      "directives": [
+        {
+          "name": "tag",
+          "locations": [
+            "QUERY",
+            "FIELD",
+            "INLINE_FRAGMENT"
+          ],
+          "args": [
+            {
+              "name": "label",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "String",
+                  "kind": "SCALAR"
+                }
+              },
+              "defaultValue": null,
+              "isDeprecated": false
+            },
+            {
+              "name": "level",
+              "type": {
+                "name": "Int",
+                "kind": "SCALAR"
+              },
+              "defaultValue": "0",
+              "isDeprecated": false
+            }
+          ],
+          "isRepeatable": true,
+          "isDeprecated": false
+        },
+        {
+          "name": "once",
+          "locations": [
+            "FIELD"
+          ],
+          "args": [
+            {
+              "name": "enabled",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "name": "Boolean",
+                  "kind": "SCALAR"
+                }
+              },
+              "defaultValue": "false",
+              "isDeprecated": false
+            }
+          ],
+          "isRepeatable": false,
+          "isDeprecated": false
+        },
+        {
+          "name": "owner",
+          "locations": [
+            "OBJECT"
+          ],
+          "args": [],
+          "isRepeatable": false,
+          "isDeprecated": false
+        },
+        {
+          "name": "defer",
+          "locations": [
+            "INLINE_FRAGMENT"
+          ],
+          "args": [],
+          "isRepeatable": false,
+          "isDeprecated": false
+        },
+        {
+          "name": "stream",
+          "locations": [
+            "FIELD"
+          ],
+          "args": [],
+          "isRepeatable": false,
+          "isDeprecated": false
+        }
+      ]
+    }
+  },
+  "extensions": {
+    "private": "DO_NOT_EMBED"
+  }
+}

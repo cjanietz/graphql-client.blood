@@ -1,0 +1,32 @@
+namespace sample
+
+// Only this measurement host can read the clock or write standard output.
+priv fn measure() -> str needs { std.sys.Clock } fails { graphql_client_dsl.BuildError } {
+    let count = 200u64
+    let before = std.sys.Clock.now()
+    let api = shop.Api.new()?
+    let ready = std.sys.Clock.now()
+    let short = 0u64
+    for _ in 0..count {
+        let op = api.query("Walk") { q => q.start { a => a.next { b => b.id() } } }?
+        short += op.request().document().len()
+    }
+    let middle = std.sys.Clock.now()
+    let deep = 0u64
+    for _ in 0..count {
+        let op = api.query("Walk") { q => q.start { a =>
+            a.next { b => b.next { c => c.next { d => d.next { e =>
+                e.next { f => f.next { g => g.next { h => h.next { i => i.id() } } } }
+            } } } }
+        } }?
+        deep += op.request().document().len()
+    }
+    let after = std.sys.Clock.now()
+    "$count $short $deep ${ready-before} ${middle-ready} ${after-middle}\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Stdio } {
+    let result = measure() ?? return 1
+    std.sys.Stdio.write_out(result) ?? return 2
+    0
+}

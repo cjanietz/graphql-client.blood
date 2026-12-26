@@ -51,7 +51,7 @@ priv fn name_operation(name: str, mut unit: Executable, mut symbols: Symbols, mu
     }
 }
 
-priv fn path_symbols() -> Symbols {
+fn path_symbols() -> Symbols {
     let paths = Symbols {}
     for key in ["package","workspace","con","prn","aux","nul"] { paths.assigned.insert(key.clone(),true) }
     for i in 1..10 {
@@ -64,6 +64,15 @@ priv fn path_symbols() -> Symbols {
 /// Inventory paths must agree with the operation basename allocator.
 pub fn operation_path(path: str) -> bool {
     let file = path.strip_prefix("operations/") ?? return false
+    portable_source(file)
+}
+
+pub fn dsl_path(path: str) -> bool {
+    let file = path.strip_prefix("dsl/") ?? return false
+    portable_source(file)
+}
+
+priv fn portable_source(file: str) -> bool {
     let stem = file.strip_suffix(".blood") ?? return false
     !stem.is_empty() && file.len() <= 255 && std.text.is_ascii_lower(stem.byte(0))
         && is_name(stem) && stem == stem.lower() && !reserved(stem) && !path_symbols().assigned.contains(stem)

@@ -102,3 +102,22 @@ test "returned server reply decodes through the matching reader" {
         check_ada(graphql_client.require_data(response)?)
     }
 }
+
+
+test "consumer model failure retains GraphQL errors extensions and transport metadata" {
+    provide { std.sys.Host } {
+        let op = sample_operation("42",3)?
+        let data = "\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":1}]}}"
+        let err = "\"errors\":[{\"message\":\"hidden\",\"locations\":[{\"line\":2,\"column\":3}],\"path\":[\"user\",\"label\"],\"extensions\":{\"code\":\"HIDDEN\"}}]"
+        let raw = graphql_client.RawReply.json("{$data,$err,\"extensions\":{\"trace\":7}}")
+        raw.meta = .{ status: .Some(200), correlation_id: .Some("corr") }
+        let .Err(.Model(m)) = try graphql_client.decode_response(op,raw) else { assert false; return }
+        assert m.operation == "Profile" && m.detail.path == [.Key("user"),.Key("posts"),.Index(0),.Key("title")]
+        assert m.meta.status == .Some(200) && m.meta.correlation_id == .Some("corr")
+        assert m.extensions is .Some(top) && top.get("trace")?.as_i64() == .Some(7)
+        let e = m.errors[0]
+        assert e.message == "hidden" && e.path == [.Key("user"),.Key("label")]
+        assert e.locations == [graphql_client.Location { line: 2, column: 3 }]
+        assert e.extensions is .Some(ext) && ext.get("code")?.as_str() == .Some("HIDDEN")
+    }
+}

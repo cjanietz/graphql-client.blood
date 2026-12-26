@@ -1,0 +1,47 @@
+namespace graphql_client_codegen
+
+// No documents or expected bytes go into this caller.
+pub fn export_dsl(label: str) -> Result<Generation,Report> {
+    let t = dsl_target()
+    let input: Schema = match label {
+        "profile" => .Sdl(profile_sdl()),
+        "profile_json" => .Snapshot(profile_json()),
+        "models" => .Sdl(dsl_sdl()),
+        "models_json" => .Snapshot(dsl_json()),
+        "updates" => .Sdl(operations_sdl()),
+        "updates_json" => .Snapshot(operations_json()),
+        "bindings" => {
+            let files = codegen_sdl()
+            files.push(.{ name: "extra.graphqls", text: "extend type Mutation { send(userID: ID!, values: [[Int]!]!, by: Lookup!, patch: Patch!, date: DateTime!): Item! } extend type Item { payload: Metadata! } extend type Query { all: [Item!]! }" })
+            t.scalars.insert("DateTime",.Typed { input: "Instant", output: "DisplayTime", encode: "write_date", decode: "read_date" })
+            t.scalars.insert("Metadata",.Opaque)
+            t.scalars.insert("Unused",.Opaque)
+            .Sdl(move files)
+        },
+        "defaults" => {
+            t.allow_unchecked_literals.push("Token")
+            t.scalars.insert("Other",.Opaque)
+            .Sdl([.{ name: "secret.graphqls", text: "scalar Token scalar Other type Query { item(token: Token = \"approved\"): String region(recur: Boolean): String copy: String }" }])
+        },
+        _ => .Sdl([.{ name: "writes.graphqls", text: "schema { query: Read mutation: Write } directive @audit(label: String!) repeatable on MUTATION | FIELD type Read { health: Boolean! } type Write { save: Boolean! erase: Boolean! }" }])
+    }
+    generate(t,.{ schema: move input })
+}
+
+test "dsl emits one finite scope per composite independent of recursion" {
+    let .Ok(g) = export_dsl("models") else { assert false; return }
+    let users = 0u64
+    for f in g.files {
+        if f.text.contains("pub struct UserFields ") {
+            users += 1
+            assert f.text.contains("UserFields.manager") && f.text.contains("UserFields.nickname")
+        }
+        if f.path == "dsl/api.blood" {
+            assert f.text.contains("choose: |ReadFields|") && !f.text.contains("Api.mutation") && !f.text.contains("Api.subscription")
+        }
+    }
+    assert users == 1
+    let t = dsl_target()
+    t.limits.output_bytes = 40
+    assert generate(t,.{ schema: .Sdl(dsl_sdl()) }) is .Err(err) && !err.issues.is_empty()
+}

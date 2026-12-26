@@ -15,9 +15,12 @@ struct Batch {
     out: str
     limit: u64
     full: bool
+    dsl: bool
     subset: bool = false
     entries: Vec<Entry> = []
 }
+
+fn Batch.directory(b: Batch) -> str { if b.dsl { "dsl" } else { "operations" } }
 
 fn Batch.dirty(b: Batch) -> bool {
     for entry in b.entries { if entry.change != .Keep { return true } }
@@ -25,7 +28,7 @@ fn Batch.dirty(b: Batch) -> bool {
 }
 
 fn existing(root: str, b: Batch, path: str) -> Option<str> needs { std.sys.Fs } fails { Problem } {
-    if path.starts_with("operations/") { check_directory(root,"${b.out}/operations",b.name)? }
+    if path.contains("/") { check_directory(root,"${b.out}/${b.directory()}",b.name)? }
     let file = std.path.join(std.path.join(root,b.out),path)
     let .Some(stat) = inspect_path(file,b.name)? else { return .None }
     if stat.kind != .File { fail problem(b.name,file,"ownership requires a regular file without symlinks") }
@@ -39,11 +42,11 @@ priv fn hash_of(text: Option<str>) -> Option<str> {
 
 priv fn compare_target(root: str, item: Prepared, check: bool) -> Batch needs { std.sys.Fs } fails { Problem } {
     check_directory(root,item.out,item.name)?
-    let b = Batch { name: item.name.clone(), out: item.out.clone(), limit: item.limit, full: item.full }
+    let b = Batch { name: item.name.clone(), out: item.out.clone(), limit: item.limit, full: item.full, dsl: item.dsl }
     let old = existing(root,b,inventory_name())?
-    let owned = if old is .Some(text) { parse_inventory(text,item.name)? } else { Ownership {} }
+    let owned = if old is .Some(text) { parse_inventory(text,item.name,item.dsl)? } else { Ownership {} }
     b.subset = owned.full && !item.full
-    if owned.full || item.full { check_directory(root,"${item.out}/operations",item.name)? }
+    if owned.full || item.full { check_directory(root,"${item.out}/${b.directory()}",item.name)? }
     let ids = Map.new<str,u64>()
     let paths: Vec<str> = []
     for i in 0..item.files.len() {
@@ -64,12 +67,16 @@ priv fn compare_target(root: str, item: Prepared, check: bool) -> Batch needs { 
                 fail problem(item.name,path,"ownership conflict with unowned file")
             }
             let marker = if path.starts_with("operations/") { graphql_client_codegen.operation_marker() }
+                         else if path.starts_with("dsl/") { graphql_client_codegen.dsl_marker() }
                          else { graphql_client_codegen.marker() }
             if prior is .Some(got) && (got != hash || !actual.starts_with(marker)) {
                 fail problem(item.name,path,"ownership conflict with edited generated file")
             }
         }
-        if ids.lookup(path) is .Some(id) {
+        if b.subset && owned.dsl && path.starts_with("dsl/") {
+            // Confirm ownership without claiming the selectors are current.
+            b.entries.push(.{ path: path.clone(), change: .Keep, before: move prior })
+        } else if ids.lookup(path) is .Some(id) {
             let next = item.files[id].text
             let action: Change = if current.is_none() { .Missing }
                 else if current is .Some(actual) && actual == next { .Keep }
@@ -89,7 +96,7 @@ priv fn compare_target(root: str, item: Prepared, check: bool) -> Batch needs { 
     }
     let next = inventory(item)
     // Never publish an inventory the next invocation cannot verify.
-    let _ = parse_inventory(next,item.name)?
+    let _ = parse_inventory(next,item.name,item.dsl)?
     let same = old is .Some(text) && text == next
     b.entries.push(.{ path: inventory_name(), change: if same { .Keep } else { .Inventory },
                        before: hash_of(old), after: if same { .None } else { .Some(move next) } })
@@ -107,7 +114,8 @@ fn summarize(batches: Vec<Batch>, check: bool) -> u8 needs { std.sys.Stdio } fai
     for b in batches {
         let result = if !b.dirty() { "current" } else if check { "drift" } else { "generated" }
         let scope = if b.full { "full" } else { "shared" }
-        let note = if b.subset { " (operations not checked)" } else { "" }
+        let note = if b.subset && b.dsl { " (selectors not checked)" }
+                   else if b.subset { " (operations not checked)" } else { "" }
         say("${b.name} $scope $result ${b.out}$note")?
         for e in b.entries {
             let kind = match e.change {

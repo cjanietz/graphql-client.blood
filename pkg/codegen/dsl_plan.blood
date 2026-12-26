@@ -1,0 +1,174 @@
+namespace graphql_client_codegen
+
+// No source view survives this pass. References between generated scopes
+// (including cycles) are by GraphQL name, never recursively expanded.
+struct DslValue {
+    member: Member
+    signature: str = ""
+    // Empty means absent. The constant null prints as the four characters null.
+    literal: str = ""
+    handle: str = ""
+    encoder: str = ""
+}
+
+struct DslArguments {
+    values: Vec<DslValue> = []
+    record: str = ""
+    bindings: str = ""
+    encode: str = ""
+    bind: str = ""
+}
+
+struct DslField {
+    value: DslValue
+    args: DslArguments = .{}
+    method: str = ""
+    bound: str = ""
+}
+
+struct DslCase { wire: str, method: str = "" }
+
+struct DslType {
+    wire: str
+    keyword: str
+    composite: bool
+    one_of: bool
+    interfaces: Vec<str> = []
+    fields: Vec<DslField> = []
+    cases: Vec<DslCase> = []
+    scope: str = ""
+    file: str = ""
+    typename: str = ""
+    reader: str = ""
+}
+
+struct DslDirective {
+    wire: str
+    repeatable: bool
+    locations: Vec<str> = []
+    args: DslArguments
+    method: str = ""
+    bound: str = ""
+}
+
+struct DslVariable {
+    value: DslValue
+    factory: str
+}
+
+struct DslSchema {
+    roots: Vec<(str,str)> = []
+    types: Vec<DslType> = []
+    ids: Map<str,u64> = Map.new<str,u64>()
+    directives: Vec<DslDirective> = []
+    api: str = ""
+    groups: Vec<str> = []
+    variables: Vec<DslVariable> = []
+    schema_fn: str = ""
+    sdl: str = ""
+    literals: Vec<(str,str,str)> = []
+}
+
+fn DslSchema.lookup(s: DslSchema, name: str) -> view DslType {
+    let .Some(id) = s.ids.lookup(name) else { assert false; return s.types[0] }
+    s.types[id]
+}
+
+priv fn value_of(d: graphql.schema.Declaration, t: Target, mut log: Log) -> DslValue fails { Stop } {
+    let name = d.name().to_owned()
+    let .Some(r) = d.type_ref() else { return .{ member: .{ wire: move name } } }
+    let item = DslValue { member: typed_member(move name,d.required() ?? false,r), signature: r.text() }
+    if d.default_value() is .Some(v) {
+        let options = graphql.print.Options { max_bytes: t.limits.output_bytes, max_depth: 64, max_issues: t.limits.issues }
+        match move graphql.print.value(v.syntax(),options) {
+            .Ok(text) => item.literal = move text,
+            .Err(report) => { log.import_errors("defaults",report); fail Stop {} }
+        }
+    }
+    move item
+}
+
+priv fn arguments_of(d: graphql.schema.Declaration, t: Target, mut budget: OpBudget, mut log: Log)
+    -> DslArguments fails { Stop } {
+    let args = DslArguments {}
+    let members = d.members()
+    budget.spend(members.len(),"arguments",mut log)?
+    for i in 0..members.len() {
+        if members.at(i) is .Some(a) { args.values.push(value_of(a,t,mut log)?) }
+    }
+    args.values.sort_by { a, b => a.member.wire.cmp(b.member.wire) }
+    move args
+}
+
+priv fn keyword(d: graphql.schema.Declaration) -> str {
+    match d.kind() {
+        .ScalarTypeDefinition => "scalar",
+        .InputObjectTypeDefinition => "input",
+        .EnumTypeDefinition => "enum",
+        .UnionTypeDefinition => "union",
+        .InterfaceTypeDefinition => "interface",
+        _ => "type"
+    }
+}
+
+priv fn type_of(v: graphql.schema.SchemaView, d: graphql.schema.Declaration, t: Target,
+                mut budget: OpBudget, mut log: Log) -> DslType fails { Stop } {
+    let name = d.name().to_owned()
+    let item = DslType { wire: name.clone(), keyword: keyword(d), composite: d.is_composite(), one_of: d.is_one_of() }
+    let interfaces = d.interfaces()
+    budget.spend(interfaces.len(),"interfaces",mut log)?
+    for i in 0..interfaces.len() {
+        if interfaces.at(i) is .Some(a) { item.interfaces.push(a.name().to_owned()) }
+    }
+    item.interfaces.sort_by { a, b => a.cmp(b) }
+    if (item.keyword == "union" || item.keyword == "interface") && v.possible_types(name) is .Some(objects) {
+        budget.spend(objects.len(),"cases",mut log)?
+        for i in 0..objects.len() {
+            if objects.at(i) is .Some(obj) { item.cases.push(.{ wire: obj.name().to_owned() }) }
+        }
+        item.cases.sort_by { a, b => a.wire.cmp(b.wire) }
+    }
+    if item.keyword == "union" { return move item }
+    let fields = d.members()
+    budget.spend(fields.len(),"fields",mut log)?
+    for i in 0..fields.len() {
+        let .Some(f) = fields.at(i) else { continue }
+        let field = DslField { value: value_of(f,t,mut log)? }
+        if item.composite { field.args = arguments_of(f,t,mut budget,mut log)? }
+        item.fields.push(move field)
+    }
+    item.fields.sort_by { a, b => a.value.member.wire.cmp(b.value.member.wire) }
+    move item
+}
+
+fn dsl_schema(t: Target, v: graphql.schema.SchemaView, mut log: Log) -> DslSchema fails { Stop } {
+    let budget = OpBudget { name: t.name.clone(), at: .{}, left: t.limits.work }
+    let s = DslSchema {}
+    for kind in ["query","mutation","subscription"] {
+        if v.root(kind) is .Some(root) { s.roots.push((kind.clone(),root.name().to_owned())) }
+    }
+    let types = v.types()
+    budget.spend(types.len(),"types",mut log)?
+    for i in 0..types.len() {
+        let .Some(d) = types.at(i) else { continue }
+        s.ids.insert(d.name().to_owned(),s.types.len())
+        s.types.push(type_of(v,d,t,mut budget,mut log)?)
+    }
+    let directives = v.directives()
+    for i in 0..directives.len() {
+        let .Some(d) = directives.at(i) else { continue }
+        let name = d.name().to_owned()
+        if name == "skip" || name == "include" || name == "deprecated" || name == "specifiedBy" || name == "oneOf" { continue }
+        let item = DslDirective {
+            wire: move name, repeatable: d.repeatable(), args: arguments_of(d,t,mut budget,mut log)?
+        }
+        while d.location_at(item.locations.len()) is .Some(site) {
+            budget.spend(1,"locations",mut log)?
+            item.locations.push(site.syntax().value.clone())
+        }
+        item.locations.sort_by { a, b => a.cmp(b) }
+        s.directives.push(move item)
+    }
+    s.directives.sort_by { a, b => a.wire.cmp(b.wire) }
+    move s
+}

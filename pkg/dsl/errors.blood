@@ -1,0 +1,35 @@
+namespace graphql_client_dsl
+
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    ParseSchema, CompileSchema, SchemaLiterals, Name, Selection, Encoding,
+    Directive, Variables, Validate, Analyze, Shape, Print, Request
+}
+
+/// A construction failure contains schema names and response paths only.
+/// No raw compiler messages, codec messages, request body or bindings escape.
+pub struct BuildError {
+    stage: Stage
+    code: str
+    operation: str = ""
+    path: str = ""
+    coordinate: str = ""
+    related: str = ""
+    variable: str = ""
+}
+
+impl std.Show for BuildError {
+    fn show(x: Self, mut out: str) {
+        out.push("GraphQL ${x.stage} ${x.code}")
+        if !x.operation.is_empty() { out.push(" in ${x.operation}") }
+        if !x.path.is_empty() { out.push(" at ${x.path}") }
+        if !x.coordinate.is_empty() { out.push(" (${x.coordinate})") }
+        if !x.related.is_empty() { out.push(" with ${x.related}") }
+        if !x.variable.is_empty() { out.push(" for variable ${x.variable}") }
+    }
+}
+
+fn rejected(stage: Stage, report: graphql.DocumentReport) -> BuildError {
+    let code = if report.issues().is_empty() { "REJECTED" } else { report.issues()[0].code.clone() }
+    .{ stage, code: move code }
+}

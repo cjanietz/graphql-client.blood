@@ -1,0 +1,85 @@
+namespace graphql_client_codegen
+
+fn verified(t: Target, input: Schema) -> DslSchema fails { Stop, OutputLimit } {
+    let log = Log { name: t.name.clone(), limit: t.limits.issues }
+    let schema = named_dsl(t,input)?
+    let text = validation_sdl(schema,t.limits.output_bytes)?
+    verify_projection(t,mut schema,text,mut log)?
+    move schema
+}
+
+test "dsl normalized SDL preserves effective validation declarations only" {
+    let t = dsl_target()
+    let a = verified(t,.Sdl(dsl_sdl()))?
+    let b = verified(t,.Snapshot(dsl_json()))?
+    assert a.sdl == b.sdl
+    assert a.sdl.contains("schema { query: Read subscription: Watch }")
+    assert a.sdl.contains("type Dog implements Node {") && a.sdl.contains("union Pet = Cat | Dog")
+    assert a.sdl.contains("input Lookup @oneOf") && a.sdl.contains("matrix: [[Int]!]!")
+    assert a.sdl.contains("a: String b: String = null c: Boolean! = false d: [[Int]!]! = [[1, null], []]")
+    assert a.sdl.contains("directive @tag(label: String!, level: Int = 0) repeatable on FIELD | INLINE_FRAGMENT | QUERY")
+    assert a.sdl.contains("directive @owner on OBJECT") && !a.sdl.contains("Node @owner")
+    let out = Buffer { ns: "sample.shop", left: t.limits.output_bytes, dsl: true }
+    emit_validation(a,mut out)?
+    for token in ["PRIVATE_SCHEMA_COMMENT","DO_NOT_EMBED","root.graphqls","schema.json","models.graphqls"] {
+        assert !out.text.contains(token)
+    }
+}
+
+test "dsl refuses a syntactically valid changed projection before rendering" {
+    let t = dsl_target()
+    let s = named_dsl(t,.Sdl(dsl_sdl()))?
+    let changed = validation_sdl(s,t.limits.output_bytes)?.replace("c: Boolean! = false","c: Boolean! = true")
+    let log = Log { name: t.name.clone(), limit: 1 }
+    let result: Option<()> = try verify_projection(t,mut s,changed,mut log)
+    assert result.is_none()
+    assert log.failed && log.report.issues[0].code == "SCHEMA_MISMATCH" && s.sdl.is_empty()
+}
+
+test "dsl retains custom scalar identities only after original policy accepts" {
+    let t = dsl_target()
+    let sources = Sources { schema: .Sdl([.{ name: "secret-path", text:
+        "scalar Token type Query { f(code: [Token!] = [\"a\", \"a\"]): Token }" }]) }
+    let log = Log { name: t.name.clone(), limit: 10 }
+    assert (try analyze(t,sources,false,|_,_| { false },mut log)) is .Err(_)
+    log = Log { name: t.name.clone(), limit: 10 }
+    let checks = 0u64
+    let a = analyze(t,sources,true,|name,node| {
+        checks += 1
+        name == "Token" && node.value == "a"
+    },mut log)?
+    let s = project_schema(t,a.schema.view(),Symbols {},mut log)?
+    assert checks == 2 && s.literals.len() == 2 && s.literals[0] == s.literals[1]
+    assert s.literals[0] == ("Token","Query.f(code:)","\"a\"")
+    assert !s.sdl.contains("secret-path")
+    t.allow_unchecked_literals.push("Token")
+    let opaque = analyze(t,sources,false,|_,_| { false },mut log)?
+    assert log.report.issues.len() == 2 && log.report.issues[0].severity == .Warning
+    assert project_schema(t,opaque.schema.view(),Symbols {},mut log)?.literals == s.literals
+}
+
+test "dsl strict imports and disconnected scalar mappings fail before emission" {
+    let t = dsl_target()
+    let json = dsl_json()
+    json.text = json.text.replace("\"isOneOf\": false,","")
+    let sources = Sources { schema: .Snapshot(move json) }
+    let log = Log { name: t.name.clone(), limit: 10 }
+    assert (try analyze(t,sources,false,|_,_| { false },mut log)) is .Err(_)
+    assert log.report.issues[0].primary.pointer.ends_with("/isOneOf")
+    t.compatible = true
+    log = Log { name: t.name.clone(), limit: 10 }
+    let a = analyze(t,sources,false,|_,_| { false },mut log)?
+    assert log.report.issues[0].severity == .Warning && log.report.issues[0].primary.source == "schema.json"
+    assert !project_schema(t,a.schema.view(),Symbols {},mut log)?.lookup("Defaults").one_of
+    t.scalars = Map.new<str,Scalar>()
+    assert (try reachable(t,sources,a,mut log)) is .Err(_)
+    assert log.report.issues[1].code == "MISSING_SCALAR" && log.report.issues[1].message.contains("Token")
+    assert log.report.issues[1].coordinate == "Unused.token"
+    for schema in [Schema.Sdl(dsl_sdl()), Schema.Snapshot(dsl_json())] {
+        let .Err(report) = generate(t,.{ schema: schema.clone() }) else { assert false; return }
+        let issue = report.issues[0]
+        assert issue.code == "MISSING_SCALAR" && issue.coordinate == "Unused.token"
+        assert issue.related.len() == 1 && issue.primary.line > 0
+        assert issue.related[0].line != issue.primary.line || issue.related[0].pointer != issue.primary.pointer
+    }
+}

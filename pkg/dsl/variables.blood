@@ -1,0 +1,168 @@
+namespace graphql_client_dsl
+
+pub struct Definition {
+    name: str
+    signature: str
+    default_literal: Option<str> = .None
+}
+
+struct Variables {
+    reserved: Map<str,bool> = Map.new<str,bool>()
+    indices: Map<str,u64> = Map.new<str,u64>()
+    suffixes: Map<str,u64> = Map.new<str,u64>()
+    paths: Vec<str> = []
+    definitions: Vec<Definition> = []
+    syntax: Vec<graphql.Node> = []
+    json: std.json.ObjectBuilder = std.json.object()
+    limits: Limits
+    left: u64
+}
+
+fn name_node(name: str) -> graphql.Node { .{ kind: .Name, role: .Name, value: name.clone() } }
+
+priv fn reference(name: str, role: graphql.Role) -> graphql.Node {
+    .{ kind: .Variable, role, children: [name_node(name)] }
+}
+
+fn Variables.reserve(mut vars: Variables, args: Arguments) {
+    for a in args.items {
+        if a.explicit is .Some(name) { vars.reserved.insert(name.clone(),true) }
+    }
+}
+
+fn Variables.reserve_set(mut vars: Variables, items: Vec<Selection>) {
+    for item in items {
+        vars.reserve(item.field.arguments)
+        for d in item.directives { vars.reserve(d.args) }
+        if !item.children.is_empty() { vars.reserve_set(item.children) }
+    }
+}
+
+priv fn Variables.allocate(mut vars: Variables, prefix: str, path: str) -> str fails { BuildError } {
+    let n = vars.suffixes.lookup(prefix) ?? 1u64
+    while n < 18446744073709551615u64 {
+        let name = if n == 1 { prefix.clone() } else { "${prefix}_$n" }
+        if !valid_name(name,vars.limits.name_bytes) { break }
+        n += 1
+        if !vars.reserved.contains(name) && !vars.indices.contains(name) {
+            vars.suffixes.insert(prefix.clone(),n)
+            return move name
+        }
+    }
+    fail BuildError { stage: .Variables, code: "VARIABLE_NAME", path: path.clone() }
+}
+
+// Object member order is immaterial. Array order and the actual scalar
+// representation (including JSON numbers versus strings) are significant.
+priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.kind() != b.kind() { return false }
+    match a {
+        .Object { keys, values } => {
+            let .Object { keys: other, .. } = b else { return false }
+            if keys.len() != other.len() { return false }
+            for i in 0..keys.len() {
+                let .Some(child) = b.get_view(keys.get(i)) else { return false }
+                if !same(values.get(i),child) { return false }
+            }
+            true
+        },
+        .List { items } => {
+            let .List { items: other } = b else { return false }
+            if items.len() != other.len() { return false }
+            for i in 0..items.len() { if !same(items.get(i),other.get(i)) { return false } }
+            true
+        },
+        _ => a == b
+    }
+}
+
+priv fn charge(mut left: u64, n: u64) -> bool {
+    if n > left { return false }
+    left -= n
+    true
+}
+
+// Measure encoded values without allocating a second serialized request.
+// The runtime also checks key uniqueness and numeric grammar at encoding.
+priv fn fits(v: std.json.Value, depth: u64, mut left: u64) -> bool {
+    if depth > 64 { return false }
+    match v {
+        .Null => charge(mut left,4),
+        .Bool { value } => charge(mut left,if value { 4 } else { 5 }),
+        .Number { value } => charge(mut left,value.text.len()),
+        .Str { value } => value.len() <= left && charge(mut left,std.json.str_encoded_len(value)),
+        .List { items } => {
+            if !charge(mut left,2) { return false }
+            for i in 0..items.len() {
+                if i > 0 && !charge(mut left,1) { return false }
+                if !fits(items.get(i),depth+1,mut left) { return false }
+            }
+            true
+        },
+        .Object { keys, values } => {
+            if keys.len() != values.len() || !charge(mut left,2) { return false }
+            for i in 0..keys.len() {
+                let key = keys.get(i)
+                if key.len() > left || !charge(mut left,std.json.str_encoded_len(key))
+                    || !charge(mut left,if i == 0 { 1 } else { 2 }) { return false }
+                if !fits(values.get(i),depth+1,mut left) { return false }
+            }
+            true
+        }
+    }
+}
+
+priv fn Variables.assign(mut vars: Variables, move a: Argument, path: str) -> graphql.Node fails { BuildError } {
+    let site = nested_path(path,a.name)
+    let name = if a.explicit is .Some(n) { n.clone() } else { vars.allocate(a.name,site)? }
+    if !valid_name(name,vars.limits.name_bytes) {
+        fail BuildError { stage: .Variables, code: "VARIABLE_NAME", path: move site }
+    }
+    let opts = graphql.Options { max_bytes: vars.limits.print_bytes, max_depth: 64,
+        max_tokens: vars.limits.validation_work, locations: false }
+    let fallback: Option<graphql.Node> = .None
+    let literal: Option<str> = .None
+    if a.default_literal is .Some(text) {
+        let .Ok(tree) = move graphql.parse_value_with(text,opts,true) else {
+            fail BuildError { stage: .Variables, code: "DEFAULT", path: move site, variable: move name }
+        }
+        let .Ok(printed) = move graphql.print.value(tree.root,.{ max_bytes: vars.limits.print_bytes }) else {
+            fail BuildError { stage: .Variables, code: "DEFAULT", path: move site, variable: move name }
+        }
+        tree.root.role = .DefaultValue
+        fallback = .Some(move tree.root)
+        literal = .Some(move printed)
+    }
+    if !fits(a.value,0,mut vars.left) {
+        fail BuildError { stage: .Variables, code: "BINDING_BYTES", path: move site, variable: move name }
+    }
+    if vars.indices.lookup(name) is .Some(id) {
+        let prior = vars.definitions[id]
+        if prior.signature != a.signature || prior.default_literal != literal || !same(vars.json.values.get(id),a.value) {
+            fail BuildError { stage: .Variables, code: "VARIABLE_CONFLICT", path: move site,
+                variable: move name, related: vars.paths[id].clone() }
+        }
+    } else {
+        if vars.definitions.len() >= vars.limits.variables {
+            fail BuildError { stage: .Variables, code: "VARIABLES", path: move site }
+        }
+        let .Ok(typ) = move graphql.parse_type_with(a.signature,opts) else {
+            fail BuildError { stage: .Variables, code: "TYPE", path: move site }
+        }
+        typ.root.role = .Type
+        let definition = graphql.Node { role: .VariableDefinitions, kind: .VariableDefinition,
+            children: [reference(name,.Variable),move typ.root] }
+        if move fallback is .Some(v) { definition.children.push(move v) }
+        vars.indices.insert(name.clone(),vars.definitions.len())
+        vars.paths.push(move site)
+        vars.definitions.push(.{ name: name.clone(), signature: move a.signature, default_literal: move literal })
+        vars.syntax.push(move definition)
+        graphql_client.put_member(mut vars.json,name,move a.value)
+    }
+    .{ role: .Arguments, kind: .Argument, children: [name_node(a.name),reference(name,.Value)] }
+}
+
+fn Variables.arguments(mut vars: Variables, move args: Arguments, path: str, mut node: graphql.Node) fails { BuildError } {
+    if move args.error is .Some(e) { e.path = nested_path(path,e.path); fail move e }
+    for a in move args.items { node.children.push(vars.assign(move a,path)?) }
+}

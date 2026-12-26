@@ -1,0 +1,22 @@
+namespace graphql_client_dsl
+
+test "dsl approved occurrences match scalar coordinate value and count" {
+    let source = "scalar Date scalar Time type Read { x(day: [Date!] = [\"safe\", \"safe\"]): String } schema { query: Read }"
+    let entry = ("Date","Read.x(day:)","\"safe\"")
+    let approved: Vec<(str,str,str)> = [entry.clone(),entry.clone()]
+    let _ = load_schema(source,approved,.{})?
+    for mutated in [source.replace("[Date!]","[Time!]"),source.replace("day:","other:"),source.replace("safe","changed")] {
+        assert (try load_schema(mutated,approved,.{})) is .Err(err) && err.stage == .SchemaLiterals
+    }
+    assert (try load_schema(source,[entry.clone()],.{})) is .Err(err) && err.code == "OCCURRENCE_COUNT"
+}
+
+test "dsl schema parsing and compilation fail closed with no retained issues" {
+    let valid = "type Query { yes: Boolean! }"
+    let _ = load_schema(valid,[],.{ bytes: valid.len() })?
+    assert (try load_schema(valid,[],.{ bytes: valid.len()-1 })) is .Err(e) && e.code == "SCHEMA_BYTES"
+    assert (try load_schema(valid,[],.{ definitions: 0, issues: 0 })) is .Err(e) && e.stage == .CompileSchema
+    assert (try load_schema(valid,[],.{ work: 0, issues: 0 })) is .Err(e) && e.stage == .ParseSchema
+    assert (try load_schema("!",[],.{})) is .Err(e) && e.stage == .ParseSchema
+    assert (try load_schema("type Query { x: Missing }",[],.{})) is .Err(e) && e.stage == .CompileSchema
+}

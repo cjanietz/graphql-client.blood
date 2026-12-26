@@ -1,0 +1,232 @@
+namespace sample
+
+test "dsl models recursive extension and portable field names" {
+    let api = shop.Api.new()?
+    let op = api.query("Chain") { q =>
+        q.viewer { u => u.manager { boss => boss.manager { ceo =>
+            shop.select5(ceo.nickname(),ceo.match_5dcd23a5(),ceo.select2_edaf9f9e(),ceo.user_id(),ceo.user_id_5ce6916f())
+        } } }
+    }?
+    assert op.request().document() == "query Chain { viewer { manager { manager { nickname match select2 userID user_id } } } }"
+    let simple = api.query("NoArgs") { q => q.viewer { u => u.name() } }?
+    assert simple.request().variables() == std.json.Value.parse("{}")?
+    assert (try shop.Api.new(.{ bytes: 1 })) is .Err(e) && e.stage == .ParseSchema
+    assert (try shop.Api.new(.{ definitions: 2 })) is .Err(e) && e.stage == .CompileSchema
+}
+
+test "dsl models input presence distinguishes omission null false and empty" {
+    let api = shop.Api.new()?
+    let omit = api.query("Test") { q => q.lookup(.{ id: "0042" }) { u => u.name() } }?
+    assert omit.request().document() == "query Test($$id: ID!) { lookup(id: $$id) { name } }"
+    assert omit.request().variables() == std.json.Value.parse("{\"id\":\"0042\"}")?
+    let explicit = api.query("Test") { q =>
+        q.lookup(.{ id: "0042", note: .Null, notify: .Value(false), count: .Value(0), tags: .Value([]) }) { u => u.name() }
+    }?
+    assert explicit.request().variables() == std.json.Value.parse("{\"count\":0,\"id\":\"0042\",\"note\":null,\"notify\":false,\"tags\":[]}")?
+    assert explicit.request().document().contains("$$note: String, $$notify: Boolean!, $$tags: [String!]")
+    let empty = api.query("Test") { q => q.lookup(.{ id: "", note: .Value("") }) { u => u.name() } }?
+    assert empty.request().variables() == std.json.Value.parse("{\"id\":\"\",\"note\":\"\"}")?
+}
+
+test "dsl models nullable lists and items remain distinct" {
+    let api = shop.Api.new()?
+    let op = api.query("Lists") { q => shop.select5(q.nullable(),q.required(),q.items(),q.strict(),q.matrix()) }?
+    let body = "{\"data\":{\"nullable\":[1,null],\"required\":[null,2],\"items\":null,\"strict\":[4,3],\"matrix\":[[1,null],[]]}}"
+    let reply = graphql_client.decode_response(op,graphql_client.RawReply.json(body))?
+    let row: (Option<Vec<Option<i32>>>,Vec<Option<i32>>,Option<Vec<i32>>,Vec<i32>,Vec<Vec<Option<i32>>>) = graphql_client.require_data(reply)?.to_owned()
+    assert row.0 is .Some(list) && list[0] == .Some(1) && list[1].is_none()
+    assert row.1[0].is_none() && row.1[1] == .Some(2) && row.2.is_none()
+    assert row.3[0] == 4 && row.3[1] == 3 && row.4[0][1].is_none() && row.4[1].is_empty()
+    let bad = graphql_client.RawReply.json(body.replace("[[1,null],[]]","[null]"))
+    let .Err(.Model(e)) = try graphql_client.decode_response(op,bad) else { assert false; return }
+    assert e.detail.path == [.Key("matrix"),.Index(0)] && e.detail.expected == "[Int]!"
+}
+
+test "dsl models explicit ID cannot share a name with String" {
+    let api = shop.Api.new()?
+    let result = try api.query("Bad") { q =>
+        q.lookup_bound(.{ id: .Variable(shop.id_variable("v","secret")),
+                          note: .Variable(shop.string_nullable_variable("v",.Some("secret"))) }) { u => u.name() }
+    }
+    assert result is .Err(e) && e.stage == .Variables && e.variable == "v"
+        && e.path == "lookup.note" && e.related == "lookup.id" && !"$e".contains("secret")
+}
+
+
+test "dsl models union branches share sound but only the match reads it" {
+    let api = shop.Api.new()?
+    let op = api.query("Pets") { q => q.pets { p =>
+        shop.select2(p.on_dog { dog => dog.bark("sound") },p.on_cat { cat => cat.meow("sound") })
+    } }?
+    let doc = "query Pets { pets { ... on Dog { sound: bark } ... on Cat { sound: meow } _gql_type: __typename } }"
+    assert op.request().document() == doc
+    let body = "{\"data\":{\"pets\":[{\"_gql_type\":\"Dog\",\"sound\":\"woof\"},{\"_gql_type\":\"Cat\",\"sound\":\"meow\"},{\"_gql_type\":\"Bee\"}]}}"
+    let reply = graphql_client.decode_response(op,graphql_client.RawReply.json(body))?
+    let pets: Vec<(graphql_client_dsl.Branch<str>,graphql_client_dsl.Branch<str>)> = graphql_client.require_data(reply)?.to_owned()
+    assert pets[0].0 is .Matched("woof") && pets[0].1 is .Other("Dog")
+    assert pets[1].0 is .Other("Cat") && pets[1].1 is .Matched("meow")
+    assert pets[2].0 is .Other("Bee") && pets[2].1 is .Other("Bee")
+}
+
+test "dsl models interface wrappers explicit tag and new types" {
+    let api = shop.Api.new()?
+    let op = api.query("Nodes") { q => q.nodes { n =>
+        shop.select3(n.typename("kind"),n.id(),n.on_user { u => u.id("required") })
+    } }?
+    assert op.request().document() == "query Nodes { nodes { kind: __typename id ... on User { required: id } } }"
+    let body = "{\"data\":{\"nodes\":[{\"kind\":\"User\",\"id\":\"1\",\"required\":\"1\"},{\"kind\":\"Team\",\"id\":null}]}}"
+    let reply = graphql_client.decode_response(op,graphql_client.RawReply.json(body))?
+    let rows: Vec<(str,Option<str>,graphql_client_dsl.Branch<str>)> = graphql_client.require_data(reply)?.to_owned()
+    assert rows[0].1 == .Some("1") && rows[0].2 is .Matched("1")
+    assert rows[1].0 == "Team" && rows[1].1.is_none() && rows[1].2 is .Other("Team")
+    let future = api.query("Future") { q => q.future { n => shop.select2(n.code(),n.typename()) } }?
+    let unknown = "{\"data\":{\"future\":{\"code\":\"new\",\"__typename\":\"Novel\"}}}"
+    let f = graphql_client.decode_response(future,graphql_client.RawReply.json(unknown))?
+    assert f.data is .Value(.Some(("new","Novel")))
+    let nullable = api.query("Nullable") { q => q.find(.{}) { n => n.on_user { u => u.name() } } }?
+    let empty = graphql_client.decode_response(nullable,graphql_client.RawReply.json("{\"data\":{\"find\":null}}"))?
+    assert empty.data is .Value(.None)
+}
+
+test "dsl models conditions are local to the occurrence and preserve selected null" {
+    let api = shop.Api.new()?
+    let previous = ""
+    for include in [false,true] {
+        for skip in [false,true] {
+            let op = api.query("Label") { q =>
+                q.viewer { u => u.nickname("label").include_if(include).skip_if(skip) }
+            }?
+            assert previous.is_empty() || previous == op.request().document()
+            previous = op.request().document().to_owned()
+            assert previous.contains("@include(if: $$if) @skip(if: $$if_2)")
+            let absent = graphql_client.RawReply.json("{\"data\":{\"viewer\":{}}}")
+            let body = "{\"data\":{\"viewer\":{\"label\":null}}}"
+            let reply = graphql_client.decode_response(op,graphql_client.RawReply.json(body))?
+            let row: Option<graphql_client.Presence<Option<str>>> = graphql_client.require_data(reply)?.to_owned()
+            let missing = try graphql_client.decode_response(op,absent)
+            if include && !skip {
+                assert row is .Some(.Present(.None))
+                assert missing is .Err(.Model(e)) && e.detail.path == [.Key("viewer"),.Key("label")]
+            } else {
+                assert row is .Some(.Skipped) && missing.is_ok()
+            }
+        }
+    }
+    let merged = api.query("Copies") { q => q.viewer { u => shop.select2(u.name(),u.name().include_if(false)) } }?
+    let body = "{\"data\":{\"viewer\":{\"name\":\"Ada\"}}}"
+    let result = graphql_client.decode_response(merged,graphql_client.RawReply.json(body))?
+    assert result.data is .Value(.Some(("Ada",.Skipped)))
+    let absent = graphql_client.RawReply.json("{\"data\":{\"viewer\":{}}}")
+    assert (try graphql_client.decode_response(merged,absent)) is .Err(.Model(_))
+}
+
+
+test "dsl models collision-free hidden tags cover both conditional parents" {
+    let api = shop.Api.new()?
+    let op = api.query("Mixed") { q => shop.select2(
+        q.pets { p => p.on_dog { dog => dog.bark("_gql_type") } }.include_if(false),
+        q.pets { p => p.on_cat { cat => cat.meow("sound") } }.include_if(true)
+    ) }?
+    let text = op.request().document()
+    assert text.contains("... on Dog { _gql_type: bark } _gql_type_2: __typename")
+    assert text.contains("... on Cat { sound: meow } _gql_type_2: __typename")
+    let body = "{\"data\":{\"pets\":[{\"_gql_type_2\":\"Cat\",\"sound\":\"mew\"}]}}"
+    let r = graphql_client.decode_response(op,graphql_client.RawReply.json(body))?
+    assert r.data is .Value((.Skipped,.Present(rows))) && rows[0] is .Matched("mew")
+    let known = api.query("PetNames") { q => q.pets { p =>
+        shop.select2(p.on_dog { d => d.typename("kind") },p.on_cat { c => c.typename("kind") })
+    } }?
+    assert known.request().document().contains("_gql_type: __typename")
+    let conditional = api.query("Partial") { q => q.nodes { n =>
+        shop.select3(n.typename("kind").include_if(false),n.id("_gql_type"),n.on_user { u => u.name() })
+    } }?
+    assert conditional.request().document().contains("_gql_type_2: __typename")
+    let unknown = "{\"data\":{\"nodes\":[{\"_gql_type_2\":\"Team\",\"_gql_type\":\"42\"}]}}"
+    let result = graphql_client.decode_response(conditional,graphql_client.RawReply.json(unknown))?
+    assert result.data is .Value(data) && data[0].0 is .Skipped && data[0].1 == .Some("42") && data[0].2 is .Other("Team")
+}
+
+test "dsl models malformed second discriminator reports the effective alias" {
+    let api = shop.Api.new()?
+    let op = api.query("Bad") { q => q.pets("rows") { p => shop.select3(p.typename("kind"),
+        p.on_cat { c => c.meow() },p.on_dog { d => d.bark() }) } }?
+    assert !op.request().document().contains("_gql_type")
+    for item in ["{}","{\"kind\":null}","{\"kind\":9}"] {
+        let body = "{\"data\":{\"rows\":[{\"kind\":\"New\"},$item]}}"
+        let .Err(.Model(e)) = try graphql_client.decode_response(op,graphql_client.RawReply.json(body)) else {
+            assert false
+            return
+        }
+        assert e.detail.path == [.Key("rows"),.Index(1),.Key("kind")] && e.detail.expected == "String!"
+        if item == "{}" { assert e.detail.actual.is_none() }
+        else if item.contains("null") { assert e.detail.actual == .Some(.Null) }
+        else { assert e.detail.actual == .Some(.Number) }
+    }
+}
+
+test "dsl models inactive inline fragment and parent avoid their children" {
+    let api = shop.Api.new()?
+    let hot = api.query("Branch") { q => q.pets { p => p.on_cat { c => c.meow() }.skip_if(false).include_if(true) } }?
+    let cold = api.query("Branch") { q => q.pets { p => p.on_cat { c => c.meow() }.skip_if(true).include_if(true) } }?
+    assert cold.request().document() == hot.request().document()
+    let no_tag = graphql_client.RawReply.json("{\"data\":{\"pets\":[{}]}}")
+    let disabled = graphql_client.decode_response(cold,no_tag)?
+    assert disabled.data is .Value(values) && values[0] is .Skipped
+    let failed = try graphql_client.decode_response(hot,no_tag)
+    assert failed is .Err(.Model(e)) && e.detail.path == [.Key("pets"),.Index(0),.Key("_gql_type")]
+    let active = graphql_client.RawReply.json("{\"data\":{\"pets\":[{\"_gql_type\":\"Cat\",\"meow\":\"m\"}]}}")
+    let read = graphql_client.decode_response(hot,active)?
+    assert read.data is .Value(rows) && rows[0] is .Present(.Matched("m"))
+    let parent = api.query("Off") { q => q.pets { p => p.on_cat { c => c.meow() } }.skip_if(true) }?
+    let absent = graphql_client.decode_response(parent,graphql_client.RawReply.json("{\"data\":{}}"))?
+    assert absent.data is .Value(.Skipped)
+}
+
+test "dsl models typed directives bind in attachment order at valid sites" {
+    let api = shop.Api.new()?
+    let op = api.query("Tags",.{ directives: [shop.at_tag(.{ label: "top" })] }) { q =>
+        q.nodes { n =>
+            n.on_user { u => u.name().with_directive(shop.at_tag(.{ label: "a" }))
+                .with_directive(shop.at_tag(.{ label: "b", level: .Value(2) })) }
+            .with_directive(shop.at_tag(.{ label: "branch" }))
+        }
+    }?
+    let doc = op.request().document()
+    assert doc.contains("@tag(label: $$label) { nodes { ... on User @tag(label: $$label_2)")
+    assert doc.contains("name @tag(label: $$label_3) @tag(label: $$label_4, level: $$level)")
+    let json = "{\"label\":\"top\",\"label_2\":\"branch\",\"label_3\":\"a\",\"label_4\":\"b\",\"level\":2}"
+    assert op.request().variables() == std.json.Value.parse(json)?
+    let body = "{\"data\":{\"nodes\":[{\"_gql_type\":\"User\",\"name\":\"Ada\"}]}}"
+    let reply = graphql_client.decode_response(op,graphql_client.RawReply.json(body))?
+    assert reply.data is .Value(rows) && rows[0] is .Matched("Ada")
+}
+
+test "dsl models invalid directives fail before execution" {
+    let api = shop.Api.new()?
+    provide { graphql_client.Recording([]) } {
+        let misplaced = try api.query("Invalid",.{ directives: [shop.at_once(.{})] }) { q => q.strict() }
+        assert misplaced is .Err(e) && e.stage == .Validate && e.code == "DIRECTIVE_LOCATION" && e.path == "@once"
+        let repeated = try api.query("Invalid") { q => q.strict().with_directive(shop.at_once(.{})).with_directive(shop.at_once(.{})) }
+        assert repeated is .Err(e) && e.stage == .Validate && e.code == "DUPLICATE_DIRECTIVE" && e.path == "strict.@once"
+        let duplicate = try api.query("Invalid") { q => q.strict().include_if(true).include_if(true) }
+        assert duplicate is .Err(e) && e.stage == .Validate && e.path == "strict.@include"
+        let defer_op = try api.query("Invalid") { q => q.pets { p =>
+            p.on_dog { d => d.bark() }.with_directive(shop.at_defer())
+        } }
+        assert defer_op is .Err(e) && e.code == "INCREMENTAL_DELIVERY" && e.path == "pets.@defer"
+        let streamed = try api.query("Invalid") { q => q.strict().with_directive(shop.at_stream()) }
+        assert streamed is .Err(e) && e.code == "INCREMENTAL_DELIVERY" && e.path == "strict.@stream"
+        let plain = api.query("Ordinary") { q => q.strict() }?
+        assert plain.request().document() == "query Ordinary { strict }" && graphql_client.RecordingLog.request_count() == 0
+    }
+}
+
+
+fn check_interface(req: graphql_client.Request, enabled: bool) needs { std.test.Asserts } fails { std.json.Bad } {
+    let head = "query Names($$if: Boolean!, $$label: String!) { nodes { id "
+    let tail = "... on User @include(if: $$if) @tag(label: $$label) { name } _gql_type: __typename } }"
+    assert req.document() == "$head$tail"
+    assert req.variables() == std.json.Value.parse("{\"if\":$enabled,\"label\":\"public\"}")?
+    let sdl = "directive @tag(label: String!) on INLINE_FRAGMENT interface Node { id: ID } type User implements Node { id: ID! name: String! } type Query { nodes: [Node!]! }"
+    validate_export(req.document(),sdl)
+}

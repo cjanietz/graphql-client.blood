@@ -1,4 +1,4 @@
-"""Build the example clients outside each runtime-only consumer."""
+"""Generate example clients outside the applications that compile them."""
 
 import json
 import shutil
@@ -10,7 +10,7 @@ from cli import CONFIG, Runner, build_cli, target
 from workspace import copy_workspace
 
 
-def generate_examples(work, mode, executable=None, named_only=False):
+def generate_examples(work, mode, executable=None, profile_target=None):
     if executable is None:
         build = work / "tool"
         copy_workspace(build)
@@ -21,17 +21,25 @@ def generate_examples(work, mode, executable=None, named_only=False):
     project = work / "inputs"
     project.mkdir(parents=True)
     for fixture in ("profile", "operations"):
-        if named_only and fixture != "profile":
+        if profile_target and fixture != "profile":
             continue
         for directory in ("schema", "operations"):
+            if profile_target == "catalog" and directory == "operations":
+                continue
             shutil.copytree(ROOT / "tests/fixtures" / fixture / directory, project / fixture / directory)
-    shutil.copyfile(ROOT / "examples" / CONFIG, project / CONFIG)
     cli = Runner(executable)
-    flags = ("--target", "shop") if named_only else ()
-    cli.call(project, "generate", *flags, expect=("shop full generated",))
-    cli.call(project, "check", *flags, readonly=project, expect=("shop full current",))
-    if not named_only:
-        # Also link an operation against codecs defined in the downstream application.
+    for config, names in ((CONFIG, ("shop", "edits")), ("selectors.json", ("catalog", "changes"))):
+        if profile_target and profile_target not in names:
+            continue
+        shutil.copyfile(ROOT / "examples" / config, project / config)
+        flags = ("--config", config)
+        if profile_target:
+            flags += ("--target", profile_target)
+            names = (profile_target,)
+        cli.call(project, "generate", *flags, expect=tuple(f"{n} full generated" for n in names))
+        cli.call(project, "check", *flags, readonly=project, expect=tuple(f"{n} full current" for n in names))
+    if not profile_target:
+        # Link both styles against codecs defined in the downstream application.
         for directory in ("schema", "operations"):
             shutil.copytree(ROOT / "tests/fixtures/codegen" / directory, project / "local" / directory)
         local = target("fields", mode="operations", namespace="sample.fields",
@@ -40,16 +48,23 @@ def generate_examples(work, mode, executable=None, named_only=False):
                        scalars={"DateTime": {"input": "Instant", "output": "DisplayTime",
                                              "encode": "write_date", "decode": "read_date"},
                                 "Metadata": {"opaque": True}})
-        (project / "local.json").write_text(json.dumps({"version": 1, "targets": [local]}))
-        cli.call(project, "generate", "--config", "local.json", expect=("fields full generated",))
-        cli.call(project, "check", "--config", "local.json", readonly=project, expect=("fields full current",))
+        values = target("values", namespace="sample.values", schema=local["schema"],
+                        scalars={**local["scalars"], "Unused": {"opaque": True}})
+        (project / "local.json").write_text(json.dumps({"version": 1, "targets": [local, values]}))
+        cli.call(project, "generate", "--config", "local.json",
+                 expect=("fields full generated", "values full generated"))
+        cli.call(project, "check", "--config", "local.json", readonly=project,
+                 expect=("fields full current", "values full current"))
     return project / "generated"
 
 
 def require_example(generated, target, mode):
     names = {"shop": ("scalars", "operations/profile", "operations/profile_with_fragment"),
              "edits": ("scalars", "codecs", "inputs", "operations/health", "operations/update_user"),
-             "fields": ("scalars", "codecs", "inputs", "enums", "operations/save")}
+             "fields": ("scalars", "codecs", "inputs", "enums", "operations/save"),
+             "catalog": ("scalars", "dsl/api", "dsl/schema", "dsl/query", "dsl/user", "dsl/post"),
+             "changes": ("scalars", "codecs", "inputs", "dsl/api", "dsl/schema", "dsl/mutation", "dsl/user"),
+             "values": ("scalars", "codecs", "inputs", "enums", "dsl/api", "dsl/schema", "dsl/item")}
     for name in names[target]:
         path = generated / target / f"{name}.blood"
         require(path.is_file() and not path.is_symlink() and path.stat().st_size,
@@ -59,7 +74,8 @@ def require_example(generated, target, mode):
 def install_examples(app, mode, targets, generated=None):
     with TemporaryDirectory() as temp:
         if generated is None:
-            generated = generate_examples(Path(temp), mode, named_only="edits" not in targets)
+            selected = targets[0] if targets in (("shop",), ("catalog",)) else None
+            generated = generate_examples(Path(temp), mode, profile_target=selected)
         for target in targets:
             require_example(generated, target, mode)
             dest = app / "generated" / target
@@ -68,11 +84,12 @@ def install_examples(app, mode, targets, generated=None):
                 copy.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, copy)
             # Exercise the missing-file check in the consumer staging directory.
-            key = {"shop": "profile", "edits": "update_user", "fields": "save"}[target]
-            path = dest / "operations" / f"{key}.blood"
+            key = {"shop": "operations/profile", "edits": "operations/update_user",
+                   "fields": "operations/save"}.get(target, "dsl/api")
+            path = dest / f"{key}.blood"
             scratch = path.with_suffix(".missing")
             path.rename(scratch)
-            with rejected(f"Generated example {target} {mode}: missing operations/{key}.blood"):
+            with rejected(f"Generated example {target} {mode}: missing {key}.blood"):
                 require_example(dest.parent, target, mode)
             scratch.rename(path)
             require_example(dest.parent, target, mode)

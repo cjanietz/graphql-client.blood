@@ -102,9 +102,9 @@ def offline_lock(directory, env=None):
     return result["deps"]
 
 
-def check_and_lint(directory, label):
-    run(directory, "blood", "check")
-    lint = blood_json(directory, "--frozen", "lint")
+def check_and_lint(directory, label, env=None):
+    run(directory, "blood", "check", env=env)
+    lint = blood_json(directory, "--frozen", "lint", env=env)
     if lint["warnings"]:
         warnings = [f for f in lint["findings"] if f["severity"] != "advice"]
         raise CheckError(f"{label}: lint warnings: {warnings}")

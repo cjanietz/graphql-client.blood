@@ -1,0 +1,87 @@
+namespace sample
+
+priv fn values() -> shop.MutationSendArgs {
+    let nested = shop.Filter { any: .Value([]), details: .Value(.{ priority: .Value(.High) }) }
+    .{
+        user_id: "0042", by: .Id("0042"), date: .{ epoch: 12 }, values: [[.Some(1),.None],[]],
+        patch: .{ id: "0042", state: .Value(.On), nickname: .Value(""), metadata: .Value(.Bool { value: false }),
+            filter: .Value(.{ next: .Value(Box.new(move nested)) }) }
+    }
+}
+
+test "dsl bindings nested conversion and directional leaves" {
+    let api = shop.Api.new()?
+    let op = api.mutation("Bind") { m =>
+        m.send(values()) { item => shop.select3(item.state(),item.at("when"),item.payload()) }
+    }?
+    let bindings = op.request().variables()
+    assert bindings.get("userID")?.as_str() == .Some("0042")
+    assert bindings.get("by")? == std.json.Value.parse("{\"id\":\"0042\"}")?
+    assert bindings.get("values")? == std.json.Value.parse("[[1,null],[]]")?
+    assert bindings.get("date")?.as_str() == .Some("d:12")
+    let patch = "{\"filter\":{\"next\":{\"any\":[],\"details\":{\"priority\":\"HIGH\"}}},\"id\":\"0042\",\"metadata\":false,\"nickname\":\"\",\"state\":\"ON\"}"
+    assert bindings.get("patch")? == std.json.Value.parse(patch)?
+    let body = "{\"data\":{\"send\":{\"state\":\"PAUSED\",\"when\":\"d:7\",\"payload\":{\"a\":[null,true]}}}}"
+    let reply = graphql_client.decode_response(op,graphql_client.RawReply.json(body))?
+    let row: (shop.State,Option<shop.DisplayTime>,std.json.Value) = graphql_client.require_data(reply)?.to_owned()
+    assert row.0 is .Unknown("PAUSED") && row.1 is .Some(v) && v.label == "d:7"
+    assert row.2 == std.json.Value.parse("{\"a\":[null,true]}")?
+}
+
+test "dsl bindings safe conversion failures leave the API usable" {
+    let api = shop.Api.new()?
+    provide { graphql_client.Recording([]) } {
+        for epoch in [-1i32,-2i32] {
+            let input = values()
+            input.user_id = "private-sentinel"
+            input.patch.at = .Value(.{ epoch })
+            let bad = try api.mutation("Send") { m => m.send(input,"result") { i => i.id() } }
+            assert bad is .Err(e) && e.stage == .Encoding && e.path == "result.patch.at"
+                && e.coordinate == "Mutation.send" && !"$e".contains("private-sentinel")
+            let patch = shop.patch_variable("p", input.patch)
+            let reused = try api.mutation("Save") { m =>
+                m.save_bound(.{ patch: .Variable(patch.clone()) }, "saved") { i => i.id() }
+            }
+            assert reused is .Err(e) && e.stage == .Encoding && e.path == "saved.patch.at"
+                && e.coordinate == "Mutation.save" && !"$e".contains("private-sentinel")
+        }
+        let ok = api.mutation("Send") { m => m.send(values()) { i => i.id() } }?
+        assert !ok.request().document().contains("0042")
+        assert graphql_client.RecordingLog.request_count() == 0
+    }
+}
+
+test "dsl bindings mapped date and integer failures retain alias and list index" {
+    let api = shop.Api.new()?
+    let op = api.query("All") { q => q.all("rows") { i => shop.select2(i.at("when"),i.count("n")) } }?
+    let body = "{\"data\":{\"rows\":[{\"when\":null,\"n\":1},{\"when\":\"d:7\",\"n\":2}]}}"
+    let date = graphql_client.RawReply.json(body.replace("d:7","bad-date"))
+    let .Err(.Model(d)) = try graphql_client.decode_response(op,date) else { assert false; return }
+    assert d.detail.path == [.Key("rows"),.Index(1),.Key("when")] && d.detail.expected == "DateTime"
+    assert d.detail.actual == .Some(.Str) && !"${d.detail}".contains("bad-date")
+    let number = graphql_client.RawReply.json(body.replace(":2}",":2147483648}"))
+    let .Err(.Model(n)) = try graphql_client.decode_response(op,number) else { assert false; return }
+    assert n.detail.path == [.Key("rows"),.Index(1),.Key("n")] && n.detail.expected == "Int!"
+}
+
+test "dsl bindings reused objects ignore member order and retain array order" {
+    let api = shop.Api.new()?
+    let original = std.json.Value.parse("{\"a\":true,\"b\":[1,2]}")?
+    let p = shop.patch_variable("p", .{ id: "42", metadata: .Value(move original) })
+    for (json,ok) in [("{\"b\":[1,2],\"a\":true}",true), ("{\"a\":true,\"b\":[2,1]}",false)] {
+        let value = std.json.Value.parse(json)?
+        let other = shop.patch_variable("p", .{ id: "42", metadata: .Value(move value) })
+        let built = try api.mutation("Save") { m =>
+            shop.select2(
+                m.save_bound(.{ patch: .Variable(p.clone()) }, "first") { i => i.id() },
+                m.save_bound(.{ patch: .Variable(other.clone()) }, "second") { i => i.id() }
+            )
+        }
+        if ok {
+            assert built is .Ok(op) && op.request().variables().len() == 1
+        } else {
+            assert built is .Err(e) && e.code == "VARIABLE_CONFLICT"
+                && e.related == "first.patch" && e.path == "second.patch"
+        }
+    }
+}

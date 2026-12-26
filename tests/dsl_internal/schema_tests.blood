@@ -1,0 +1,89 @@
+namespace graphql_client_codegen
+
+fn dsl_target() -> Target {
+    let t = Target { name: "shop", ns: "sample.shop", mode: .Dsl }
+    t.scalars.insert("Token",.Opaque)
+    move t
+}
+
+fn owned(t: Target, input: Schema) -> DslSchema fails { Stop } {
+    let sources = Sources { schema: input.clone() }
+    let log = Log { name: t.name.clone(), limit: t.limits.issues }
+    let a = analyze(t,sources,false,|_,_| { false },mut log)?
+    assert a.operations.is_empty()
+    let plan = reachable(t,sources,a,mut log)?
+    assert plan.find("Token").output.used
+    dsl_schema(t,a.schema.view(),mut log)?
+}
+
+test "dsl only schema sources enter the planner" {
+    let t = dsl_target()
+    let bad = Sources { schema: .Sdl(dsl_sdl()), documents: [.{ name: "not-read", text: "!" }] }
+    let log = Log { name: "shop", limit: 1 }
+    assert (try analyze(t,bad,false,|_,_| { false },mut log)) is .Err(_)
+    assert log.report.issues[0].code == "DOCUMENTS"
+    for input in [Schema.Sdl(dsl_sdl()),Schema.Snapshot(dsl_json())] {
+        let s = owned(t,input)?
+        assert s.roots.len() == 2 && s.roots[0] == ("query","Read") && s.roots[1] == ("subscription","Watch")
+        assert s.directives.len() == 5 && s.lookup("Mutation").composite
+    }
+}
+
+test "dsl owned selector records retain cycles and extensions once" {
+    for input in [Schema.Sdl(dsl_sdl()),Schema.Snapshot(dsl_json())] {
+        let s = owned(dsl_target(),input)?
+        assert s.ids.len() == s.types.len() && s.lookup("Unused").fields[0].value.signature == "Token"
+        let manager = s.lookup("User").fields[1].value
+        assert manager.member.wire == "manager" && manager.signature == "User"
+        let next = s.lookup(manager.member.named_type).fields[1].value.member.named_type
+        assert s.lookup(next).fields[4].value.member.wire == "nickname"
+        assert s.lookup("Pet").cases.len() == 2 && s.lookup("Node").cases.len() == 3
+        assert s.lookup("Dog").interfaces[0] == "Node" && s.lookup("Future").cases.is_empty()
+    }
+}
+
+
+fn named_dsl(t: Target, input: Schema) -> DslSchema fails { Stop } {
+    let sources = Sources { schema: input.clone() }
+    let log = Log { name: t.name.clone(), limit: t.limits.issues }
+    let a = analyze(t,sources,false,|_,_| { false },mut log)?
+    let plan = reachable(t,sources,a,mut log)?
+    let names = allocate(t,mut plan)
+    let s = dsl_schema(t,a.schema.view(),mut log)?
+    name_dsl(mut s,move names)
+    move s
+}
+
+priv fn names_of(s: DslSchema) -> Vec<str> {
+    let out: Vec<str> = [s.api.clone(),s.schema_fn.clone()]
+    let files: Vec<str> = []
+    for d in s.types {
+        if !d.composite { continue }
+        files.push(d.file.clone())
+        out.push("${d.scope} ${d.file} ${d.typename}")
+        for f in d.fields {
+            out.push("${f.method} ${f.value.member.wire} ${f.bound} ${f.args.record}")
+            for a in f.args.values { out.push("${a.member.name} ${a.member.wire} ${a.handle}") }
+        }
+        for item in d.cases { out.push("${item.wire} ${item.method}") }
+    }
+    assert filenames_valid(files)
+    move out
+}
+
+test "dsl portable names preserve spelling through source permutations" {
+    let t = dsl_target()
+    let s = named_dsl(t,.Sdl(dsl_sdl()))?
+    let paths = names_of(s)
+    let files = dsl_sdl()
+    files.reverse()
+    for f in mut files { f.name = "/other/${f.name}"; f.text = f.text.replace("\n","\r\n") }
+    assert paths == names_of(named_dsl(t,.Sdl(move files))?)
+    assert paths == names_of(named_dsl(t,.Snapshot(dsl_json()))?)
+    assert s.lookup("Api").file != s.lookup("API").file && s.lookup("Api").file != "dsl/api.blood"
+    let fields = s.lookup("User").fields
+    assert fields[2].method.starts_with("match_") && fields[5].method.starts_with("select2_")
+    assert fields[6].value.member.wire == "userID" && fields[7].value.member.wire == "user_id"
+    assert fields[6].method == "user_id" && fields[7].method.starts_with("user_id_")
+    assert s.lookup("Pet").cases[0].method == "on_cat"
+}

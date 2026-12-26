@@ -16,7 +16,7 @@ fn reserved(s: str) -> bool {
         | "if" | "else" | "match" | "while" | "loop" | "break" | "continue" | "let" | "mut"
         | "return" | "move" | "fn" | "pub" | "priv" | "test" | "true" | "false"
         | "as" | "is" | "try" | "catch" | "fail" | "fails" | "needs" | "provide"
-        | "service" | "layer" | "view" | "from" | "linear" | "shareable" | "extern"
+        | "service" | "layer" | "view" | "from" | "linear" | "shareable" | "extern" | "region" | "recur"
         | "const" | "defer" | "errdefer" | "assert" | "requires" | "ensures" | "Self" | "self" => true,
         _ => false
     }

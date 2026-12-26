@@ -1,0 +1,92 @@
+namespace graphql_client_codegen
+
+// Specialize a conversion per GraphQL signature. The recursive list loops
+// and scalar/input helpers are the same ones used for shared input members.
+fn emit_variables(s: DslSchema, plan: Plan, mut b: Buffer) fails { OutputLimit } {
+    for v in s.variables {
+        let a = v.value
+        let raw = member_type(plan,a.member,true)
+        let typ = if a.member.nullable { "Option<$raw>" } else { raw.clone() }
+        b.put("\npub struct ${a.handle} {}\n")?
+        b.put("\nfn ${a.encoder}(value: $raw, path: str) -> Result<std.json.Value,graphql_client_dsl.BuildError> {\n")?
+        b.put("    let depth = 65u64\n    try {\n")?
+        emit_value(plan,a.member,"value","        ",0,mut b,true)?
+        b.put("    } catch {\n")?
+        b.put("        ConversionError { path: at, .. } => .Err(.{ stage: .Encoding, code: \"CONVERSION\", path: at.clone() }),\n")?
+        b.put("        _ => .Err(.{ stage: .Encoding, code: \"INPUT\", path: path.clone() })\n    }\n}\n")?
+        b.put("\npub fn ${v.factory}(name: str, value: $typ, default_literal: Option<str> = .None)")?
+        b.put(" -> graphql_client_dsl.Handle<${a.handle}> {\n")?
+        if a.member.nullable {
+            b.put("    let encoded: Result<std.json.Value,graphql_client_dsl.BuildError> = if value is .Some(item) { ${a.encoder}(item, \"\") } else { .Ok(.Null) }\n")?
+        } else {
+            b.put("    let encoded = ${a.encoder}(value, \"\")\n")?
+        }
+        b.put("    graphql_client_dsl.variable(name, ${quote(a.signature)}, move encoded, default_literal)\n}\n")?
+    }
+}
+
+priv fn direct_value(a: DslValue, term: str, indent: str, mut b: Buffer) fails { OutputLimit } {
+    let name = quote(a.member.wire)
+    let add = "args.add($name, ${quote(a.signature)}, "
+    if a.member.required {
+        b.put("$indent$add${a.encoder}($term, $name))\n")?
+    } else {
+        b.put("${indent}match $term {\n$indent    .Omit => (),\n")?
+        if a.member.nullable { b.put("$indent    .Null => ${add}.Ok(.Null)),\n")? }
+        b.put("$indent    .Value(item) => $add${a.encoder}(item, $name))\n$indent}\n")?
+    }
+}
+
+fn emit_arguments(args: DslArguments, plan: Plan, mut b: Buffer) fails { OutputLimit } {
+    if args.values.is_empty() { return }
+    for bound in [false,true] {
+        let record: view str = if bound { args.bindings } else { args.record }
+        let helper: view str = if bound { args.bind } else { args.encode }
+        b.put("\npub struct $record {\n")?
+        for a in args.values {
+            let raw = member_type(plan,a.member,false)
+            let typ = if bound { "graphql_client_dsl.Binding<$raw,${a.handle}>" } else { raw.clone() }
+            let default = if a.member.required { "" } else if bound { " = .Direct(.Omit)" } else { " = .Omit" }
+            b.put("    ${a.member.name}: $typ$default\n")?
+        }
+        b.put("}\n\nfn $helper(value: $record) -> graphql_client_dsl.Arguments {\n")?
+        b.put("    let args = graphql_client_dsl.Arguments.empty()\n")?
+        for a in args.values {
+            let term = "value.${a.member.name}"
+            if bound {
+                b.put("    match $term {\n")?
+                b.put("        .Variable(handle) => args.share(${quote(a.member.wire)}, ${quote(a.signature)}, handle),\n")?
+                b.put("        .Direct(raw) => {\n")?
+                direct_value(a,"raw","            ",mut b)?
+                b.put("        }\n    }\n")?
+            } else {
+                direct_value(a,term,"    ",mut b)?
+            }
+        }
+        b.put("    move args\n}\n")?
+    }
+}
+
+
+fn emit_directives(s: DslSchema, plan: Plan, mut b: Buffer) fails { OutputLimit } {
+    for d in s.directives {
+        if d.method.is_empty() { continue }
+        emit_arguments(d.args,plan,mut b)?
+        let locations = ""
+        for name in d.locations {
+            if !locations.is_empty() { locations.push(", ") }
+            locations.push(name)
+        }
+        let repeatable = if d.repeatable { "repeatable " } else { "" }
+        b.put("\n/// @${d.wire} ${repeatable}on $locations\n")?
+        if d.args.values.is_empty() {
+            b.put("pub fn ${d.method}() -> graphql_client_dsl.Directive {\n")?
+            b.put("    graphql_client_dsl.directive(${quote(d.wire)},graphql_client_dsl.Arguments.empty())\n}\n")?
+        } else {
+            b.put("pub fn ${d.method}(value: ${d.args.record}) -> graphql_client_dsl.Directive {\n")?
+            b.put("    graphql_client_dsl.directive(${quote(d.wire)},${d.args.encode}(value))\n}\n")?
+            b.put("\npub fn ${d.bound}(value: ${d.args.bindings}) -> graphql_client_dsl.Directive {\n")?
+            b.put("    graphql_client_dsl.directive(${quote(d.wire)},${d.args.bind}(value))\n}\n")?
+        }
+    }
+}

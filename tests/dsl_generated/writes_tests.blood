@@ -1,0 +1,37 @@
+namespace sample
+
+test "dsl writes custom query and mutation roots" {
+    let api = shop.Api.new()?
+    let q = api.query("Health") { read => read.health() }?
+    let m = api.mutation("Save") { write => write.save() }?
+    assert q.request().document() == "query Health { health }" && q.request().kind() == .Query
+    assert m.request().document() == "mutation Save { save }" && m.request().kind() == .Mutation
+}
+
+
+test "dsl writes repeated mutation preserves every occurrence and directive order" {
+    let api = shop.Api.new()?
+    let previous = ""
+    for early in [true,false] {
+        let op = api.mutation("Order",.{ directives: [shop.at_audit(.{ label: "top" })] }) { m =>
+            shop.select3(m.save("a").include_if(early).with_directive(shop.at_audit(.{ label: "one" }))
+                .with_directive(shop.at_audit(.{ label: "two" })),m.erase("b"),m.save("a"))
+        }?
+        let doc = op.request().document()
+        let head = "mutation Order($$label: String!, $$if: Boolean!, $$label_2: String!, $$label_3: String!) @audit(label: $$label)"
+        let tail = " { a: save @include(if: $$if) @audit(label: $$label_2) @audit(label: $$label_3) b: erase a: save }"
+        assert doc == "$head$tail" && (previous.is_empty() || previous == doc)
+        previous = doc.to_owned()
+        assert op.request().variables() == std.json.Value.parse("{\"label\":\"top\",\"if\":$early,\"label_2\":\"one\",\"label_3\":\"two\"}")?
+        let raw = graphql_client.RawReply.json("{\"data\":{\"a\":true,\"b\":false}}")
+        provide { graphql_client.Recording([.Ok(move raw)]) } {
+            let response = graphql_client.execute(op)?
+            let result: (graphql_client.Presence<bool>,bool,bool) = graphql_client.require_data(response)?.to_owned()
+            assert !result.1 && result.2
+            if early { assert result.0 is .Present(true) } else { assert result.0 is .Skipped }
+            assert graphql_client.RecordingLog.request_count() == 1
+        }
+    }
+    let wrong = try api.query("Wrong",.{ directives: [shop.at_audit(.{ label: "wrong" })] }) { q => q.health() }
+    assert wrong is .Err(e) && e.stage == .Validate
+}

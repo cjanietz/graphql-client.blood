@@ -1,0 +1,52 @@
+namespace sample.shop
+
+pub struct Api {}
+pub struct Query {}
+pub struct User {}
+pub struct Post {}
+pub struct UserArgs { id: str }
+pub struct PostsArgs { first: i32 }
+
+pub fn Api.query<T,R: graphql_client_dsl.Projection<T>>(api: Api, name: str,
+        choose: |Query| -> graphql_client_dsl.Pick<Query,T,R>) -> graphql_client_dsl.Pick<Query,T,R> {
+    choose(Query {})
+}
+
+pub fn Query.user<T,R: graphql_client_dsl.Projection<T>>(q: Query, args: UserArgs, alias: str = "user",
+        choose: |User| -> graphql_client_dsl.Pick<User,T,R>)
+        -> graphql_client_dsl.Pick<Query,Option<T>,graphql_client_dsl.Key<graphql_client.Nullable<graphql_client_dsl.ObjectReader<R>>>> {
+    let child = graphql_client_dsl.children(choose(User {}))
+    graphql_client_dsl.field(q, .{ parent: "Query", name: "user", key: alias.clone(), signature: "User" },
+        graphql_client.nullable(move child.reader), move child.tree)
+}
+
+pub fn User.name(u: User, alias: str = "name")
+        -> graphql_client_dsl.Pick<User,str,graphql_client_dsl.Key<graphql_client.StringReader>> {
+    graphql_client_dsl.field(u, .{ parent: "User", name: "name", key: alias.clone(), signature: "String!" },
+        graphql_client.StringReader {})
+}
+
+pub fn User.nickname(u: User, alias: str = "nickname")
+        -> graphql_client_dsl.Pick<User,Option<str>,graphql_client_dsl.Key<graphql_client.Nullable<graphql_client.StringReader>>> {
+    graphql_client_dsl.field(u, .{ parent: "User", name: "nickname", key: alias.clone(), signature: "String" },
+        graphql_client.nullable(graphql_client.StringReader {}))
+}
+
+pub fn Post.title(p: Post) -> graphql_client_dsl.Pick<Post,str,graphql_client_dsl.Key<graphql_client.StringReader>> {
+    graphql_client_dsl.field(p, .{ parent: "Post", name: "title", key: "title", signature: "String!" },
+        graphql_client.StringReader {})
+}
+
+pub fn User.posts<T,R: graphql_client_dsl.Projection<T>>(u: User, args: PostsArgs,
+        choose: |Post| -> graphql_client_dsl.Pick<Post,T,R>)
+        -> graphql_client_dsl.Pick<User,Vec<T>,graphql_client_dsl.Key<graphql_client.ListReader<graphql_client_dsl.ObjectReader<R>>>> {
+    let child = graphql_client_dsl.children(choose(Post {}))
+    graphql_client_dsl.field(u, .{ parent: "User", name: "posts", key: "posts", signature: "[Post!]!" },
+        graphql_client.list(move child.reader), move child.tree)
+}
+
+pub fn select3<P,A,B,C,U: graphql_client_dsl.Projection<A>,V: graphql_client_dsl.Projection<B>,W: graphql_client_dsl.Projection<C>>(
+        move x: graphql_client_dsl.Pick<P,A,U>, move y: graphql_client_dsl.Pick<P,B,V>, move z: graphql_client_dsl.Pick<P,C,W>)
+        -> graphql_client_dsl.Pick<P,(A,B,C),graphql_client_dsl.Group3<U,V,W>> {
+    graphql_client_dsl.select3(move x, move y, move z)
+}

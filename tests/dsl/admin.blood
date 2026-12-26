@@ -1,0 +1,7 @@
+namespace sample.admin
+
+pub struct User {}
+pub fn User.name(u: User) -> graphql_client_dsl.Pick<User,str,graphql_client_dsl.Key<graphql_client.StringReader>> {
+    graphql_client_dsl.field(u, .{ parent: "User", name: "name", key: "name", signature: "String!" },
+        graphql_client.StringReader {})
+}

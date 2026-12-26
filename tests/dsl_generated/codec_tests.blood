@@ -1,0 +1,13 @@
+namespace sample.values
+
+test "selector codec example uses the application's input and output types" {
+    let api = Api.new()?
+    let op = api.mutation("Save") { m =>
+        m.save(.{ patch: .{ id: "42", at: .Value(.{ epoch: 7 }) } }) { item => item.at("when") }
+    }?
+    assert op.request().variables().get("patch")?.get("at")?.as_str() == .Some("d:7")
+    let raw = graphql_client.RawReply.json("{\"data\":{\"save\":{\"when\":\"d:8\"}}}")
+    let reply = graphql_client.decode_response(op, raw)?
+    let result: Option<DisplayTime> = graphql_client.require_data(reply)?.to_owned()
+    assert result is .Some(date) && date.label == "d:8"
+}

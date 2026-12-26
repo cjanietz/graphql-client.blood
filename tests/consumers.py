@@ -108,11 +108,17 @@ def test_installation(dest, label, env, offline=False):
     suite = f"{label} offline" if offline else label
     test_members(dest, suite, {RUNTIME, *CONSUMERS[label]}, env)
     if label == "runtime":
-        for mode in ("debug", "release"):
-            tests = test_suite(dest, f"{suite} Git examples", mode, "sample.", env=env)
-            for prefix in ("sample.named example", "sample.mutation example", "sample.fields.codec example"):
-                require(len(tests) >= 7 and any(t.startswith(prefix) for t in tests),
-                        f"{suite} {mode}: missing runtime-only example {prefix}")
+        count = 7
+        prefixes = ("sample.named example", "sample.mutation example", "sample.fields.codec example")
+    else:
+        count = 4
+        prefixes = ("sample.projection example Profile", "sample.projection example invalid",
+                    "sample.selector mutation example", "sample.values.selector codec example")
+    for mode in ("debug", "release"):
+        tests = test_suite(dest, f"{suite} Git examples", mode, "sample.", env=env)
+        for prefix in prefixes:
+            require(len(tests) >= count and any(t.startswith(prefix) for t in tests),
+                    f"{suite} {mode}: missing example {prefix}")
 
 
 def verify_consumer(dest, label, url, revision, env, generated=None):
@@ -125,19 +131,24 @@ def verify_consumer(dest, label, url, revision, env, generated=None):
         changed = [dict(d, rev="0" * 40) if d["name"] == RUNTIME else d for d in deps]
         check_deps(label, changed, revision)
 
+    from example_generation import install_examples
     if label == "runtime":
-        from example_generation import install_examples
         install_examples(dest, "release", ("shop", "edits", "fields"), generated)
-        for example in ("encoder", "adapter", "named", "mutation"):
-            shutil.copyfile(ROOT / "examples" / f"{example}.blood.example", dest / f"{example}_tests.blood")
-        codecs = (ROOT / "tests/generated/app.blood").read_text()
-        (dest / "codecs.blood").write_text(codecs.replace("namespace sample", "namespace sample.fields"))
-        shutil.copyfile(ROOT / "tests/operations/codec_tests.blood", dest / "codec_tests.blood")
-        for path in dest.rglob("*"):
-            if ".blood" in path.relative_to(dest).parts:
-                continue
-            require(not path.is_file() or path.suffix in (".blood", ".lock"),
-                    f"Unexpected consumer input {path.name}")
+        examples, namespace, cases = ("encoder", "adapter", "named", "mutation"), "fields", "operations"
+    else:
+        install_examples(dest, "release", ("catalog", "changes", "values"), generated)
+        examples, namespace, cases = ("projection", "selection-mutation"), "values", "dsl_generated"
+    for example in examples:
+        filename = example.replace("-", "_") + "_tests.blood"
+        shutil.copyfile(ROOT / "examples" / f"{example}.blood.example", dest / filename)
+    codecs = (ROOT / "tests/generated/app.blood").read_text()
+    (dest / "codecs.blood").write_text(codecs.replace("namespace sample", f"namespace sample.{namespace}"))
+    shutil.copyfile(ROOT / "tests" / cases / "codec_tests.blood", dest / "codec_tests.blood")
+    for path in dest.rglob("*"):
+        if ".blood" in path.relative_to(dest).parts:
+            continue
+        require(not path.is_file() or path.suffix in (".blood", ".lock"),
+                f"Unexpected consumer input {path.name}")
     run(dest, "blood", "check", env=env)
     test_installation(dest, label, env)
     check_deps(label, offline_lock(dest, env), revision)
@@ -145,6 +156,9 @@ def verify_consumer(dest, label, url, revision, env, generated=None):
 
 
 def verify_consumers(work, source=None, generated=None):
+    if generated is None:
+        from example_generation import generate_examples
+        generated = generate_examples(work / "examples", "release")
     env = os.environ.copy()
     if source is None:
         source = snapshot(work / "packages")

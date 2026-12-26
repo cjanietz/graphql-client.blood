@@ -1,0 +1,19 @@
+namespace sample
+
+test "dsl defaults approved schema initializes once" {
+    let api = shop.Api.new()?
+    let op = api.query("Default") { q => q.item(.{}) }?
+    assert op.request().document() == "query Default { item }"
+}
+
+test "dsl defaults reserved Blood method and argument keep their GraphQL spelling" {
+    let api = shop.Api.new()?
+    let op = api.query("Names") { q =>
+        shop.select2(q.copy_8cca61af(), q.region_e9006081(.{ recur_0ad279e9: .Value(false) }))
+    }?
+    assert op.request().document() == "query Names($$recur: Boolean) { copy region(recur: $$recur) }"
+    assert op.request().variables() == std.json.Value.parse("{\"recur\":false}")?
+    let raw = graphql_client.RawReply.json("{\"data\":{\"copy\":\"hello\",\"region\":null}}")
+    let result = graphql_client.decode_response(op,raw)?
+    assert result.data is .Value((.Some("hello"),.None))
+}

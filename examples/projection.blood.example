@@ -1,119 +1,42 @@
 namespace sample
 
-// A small handwritten selection for the Profile fixture. Each pick contributes
-// both detached syntax and the reader that will consume its response key.
-struct UserFields {}
-struct PostFields {}
-struct Pick<R> { node: graphql.Node, reader: R }
-struct Key<R> { name: str, child: R, parent: str = "Object!" }
-struct Titles { first: i32, pick: Pick<Key<graphql_client.ListReader<Key<graphql_client.StringReader>>>> }
+fn check_ada(data: Option<(str, Option<str>, Vec<str>)>) needs { std.test.Asserts } {
+    let .Some((name, label, titles)) = data else { std.test.fail_msg("Expected a user"); return }
+    assert name == "Ada" && label.is_none() && titles == ["hello"]
+}
 
-impl<T, R: graphql_client.Reader<T>> graphql_client.Reader<T> for Key<R> {
-    fn expected(reader: Self) -> str { reader.parent.clone() }
-    fn read(reader: Self, data: std.json.Value) -> T fails { graphql_client.DecodeError } {
-        if !data.is_object() { fail graphql_client.mismatch(reader.parent, data) }
-        graphql_client.field(data, reader.name, reader.child)?
+test "projection example Profile and a single name" {
+    let api = catalog.Api.new()?
+    let profile = api.query("Profile") { q =>
+        q.user(.{ id: "42" }) { u =>
+            catalog.select3(
+                u.name(),
+                u.nickname("label"),
+                u.posts(.{ first: 3 }) { p => p.title() }
+            )
+        }
+    }?
+    let name = api.query("Name") { q => q.user(.{ id: "42" }) { u => u.name() } }?
+
+    let full = graphql_client.RawReply.json("{\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":\"hello\"}]}}}")
+    let short = graphql_client.RawReply.json("{\"data\":{\"user\":{\"name\":\"Ada\"}}}")
+    provide { graphql_client.Recording([.Ok(move full), .Ok(move short)]) } {
+        let response = graphql_client.execute(profile)?
+        check_ada(graphql_client.require_data(response)?)
+        let single = graphql_client.execute(name)?
+        let value: Option<str> = graphql_client.require_data(single)?.to_owned()
+        assert value == .Some("Ada")
+        assert graphql_client.RecordingLog.request_count() == 2
     }
 }
 
-struct Columns {
-    name: Key<graphql_client.StringReader>
-    label: Key<graphql_client.Nullable<graphql_client.StringReader>>
-    titles: Key<graphql_client.ListReader<Key<graphql_client.StringReader>>>
-}
-
-impl graphql_client.Reader<(str, Option<str>, Vec<str>)> for Columns {
-    fn expected(reader: Self) -> str { "User!" }
-    fn read(reader: Self, data: std.json.Value) -> (str, Option<str>, Vec<str>) fails { graphql_client.DecodeError } {
-        let name: str = reader.name.read(data)?
-        let label: Option<str> = reader.label.read(data)?
-        let titles: Vec<str> = reader.titles.read(data)?
-        (move name, move label, move titles)
+test "projection example invalid alias fails before dispatch" {
+    let api = catalog.Api.new()?
+    provide { graphql_client.Recording([]) } {
+        let invalid = try api.query("Name") { q =>
+            q.user(.{ id: "42" }) { u => u.name("bad-key") }
+        }
+        assert invalid is .Err(e) && e.stage == .Name && e.coordinate == "User.name"
+        assert graphql_client.RecordingLog.request_count() == 0
     }
-}
-
-struct Selection { fields: graphql.Node, first: i32, columns: Columns }
-struct InvalidSelection {}
-
-priv fn name_node(name: str) -> graphql.Node { .{ role: .Name, kind: .Name, value: name.clone() } }
-priv fn field_node(name: str) -> graphql.Node {
-    .{ role: .Selections, kind: .Field, children: [name_node(name)] }
-}
-priv fn selection_set(move fields: Vec<graphql.Node>) -> graphql.Node {
-    .{ role: .SelectionSet, kind: .SelectionSet, children: move fields }
-}
-priv fn variable(name: str, role: graphql.Role) -> graphql.Node {
-    .{ role, kind: .Variable, children: [name_node(name)] }
-}
-priv fn argument(name: str) -> graphql.Node {
-    .{ role: .Arguments, kind: .Argument, children: [name_node(name), variable(name, .Value)] }
-}
-priv fn definition(name: str, type_name: str) -> graphql.Node {
-    .{ role: .VariableDefinitions, kind: .VariableDefinition, children: [
-        variable(name, .Variable),
-        graphql.Node { role: .Type, kind: .NonNullType, children: [
-            graphql.Node { role: .Type, kind: .NamedType, children: [name_node(type_name)] }
-        ] }
-    ] }
-}
-
-fn UserFields.name(scope: UserFields) -> Pick<Key<graphql_client.StringReader>> {
-    .{ node: field_node("name"), reader: .{ name: "name", child: .{} } }
-}
-
-fn UserFields.nickname(scope: UserFields, alias: str) -> Pick<Key<graphql_client.Nullable<graphql_client.StringReader>>> {
-    let node = graphql.Node { role: .Selections, kind: .Field, children: [
-        graphql.Node { role: .Alias, kind: .Name, value: alias.clone() }, name_node("nickname")
-    ] }
-    .{ node: move node, reader: .{ name: alias.clone(), child: graphql_client.nullable(graphql_client.StringReader {}) } }
-}
-
-fn PostFields.title(scope: PostFields) -> Pick<Key<graphql_client.StringReader>> {
-    .{ node: field_node("title"), reader: .{ name: "title", child: .{}, parent: "Post!" } }
-}
-
-fn UserFields.posts(scope: UserFields, first: i32, choose: |PostFields| -> Pick<Key<graphql_client.StringReader>>) -> Titles {
-    let title = choose(PostFields {})
-    let posts = field_node("posts")
-    posts.children.push(argument("first"))
-    posts.children.push(selection_set([move title.node]))
-    .{ first, pick: .{ node: move posts, reader: .{ name: "posts", child: graphql_client.list(move title.reader) } } }
-}
-
-fn select3(move name: Pick<Key<graphql_client.StringReader>>,
-           move label: Pick<Key<graphql_client.Nullable<graphql_client.StringReader>>>,
-           move posts: Titles) -> Selection {
-    .{
-        fields: selection_set([move name.node, move label.node, move posts.pick.node]),
-        first: posts.first,
-        columns: .{ name: move name.reader, label: move label.reader, titles: move posts.pick.reader }
-    }
-}
-
-fn project(move schema: graphql.schema.SchemaView, id: str, choose: |UserFields| -> Selection)
-    -> graphql_client.Operation<Option<(str, Option<str>, Vec<str>)>, Key<graphql_client.Nullable<Columns>>>
-    fails { InvalidSelection, graphql_client.Error } {
-    let picked = choose(UserFields {})
-    let user = field_node("user")
-    user.children.push(argument("id"))
-    user.children.push(move picked.fields)
-    let query = graphql.Node { role: .Definitions, kind: .OperationDefinition, value: "query", children: [
-        name_node("Profile"), definition("id", "ID"), definition("first", "Int"), selection_set([move user])
-    ] }
-    let root = graphql.Node { kind: .Document, children: [move query] }
-    let .Ok(valid) = graphql.validate.document(schema, .Detached(root), graphql.validate.Options {}) else {
-        fail InvalidSelection {}
-    }
-    let .Ok(plan) = graphql.analyze.operation(valid, .Named("Profile"), graphql.analyze.Options {}) else {
-        fail InvalidSelection {}
-    }
-    if plan.header().kind() != "query" { fail InvalidSelection {} }
-    let printed = graphql.print.operation(.Detached(root), .Named("Profile"), graphql.print.Options {})
-    let .Ok(document) = move printed else { fail InvalidSelection {} }
-    let vars = std.json.object()
-    graphql_client.put_member(mut vars, "id", .Str { value: id.clone() })
-    graphql_client.put_member(mut vars, "first", std.json.Value.from_i64(picked.first.to_i64()))
-    let req = graphql_client.encode_request(.{ name: "Profile", document: move document, variables: vars.finish() })?
-    let reader = Key { name: "user", child: graphql_client.nullable(move picked.columns) }
-    graphql_client.operation(move req, move reader)
 }

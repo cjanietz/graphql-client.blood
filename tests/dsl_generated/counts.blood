@@ -1,0 +1,24 @@
+namespace graphql_client_dsl
+
+pub service Counter {
+    fn record(print: bool)
+    fn counts() -> (u64,u64)
+}
+
+priv fn counter_store() -> std.sync.Shared<std.sync.Mutex<(u64,u64)>> {
+    std.sync.Shared.new_mutex<(u64,u64)>((0,0))
+}
+
+pub layer Count: Counter {
+    let store: std.sync.Shared<std.sync.Mutex<(u64,u64)>> = counter_store()
+
+    fn record(print: bool) {
+        std.sync.Shared.with_mutex<(u64,u64),()>(store, |mut n: (u64,u64)| {
+            if print { n.1 += 1 } else { n.0 += 1 }
+        })
+    }
+
+    fn counts() -> (u64,u64) {
+        std.sync.Shared.with_mutex<(u64,u64),(u64,u64)>(store, |mut n: (u64,u64)| { (n.0,n.1) })
+    }
+}

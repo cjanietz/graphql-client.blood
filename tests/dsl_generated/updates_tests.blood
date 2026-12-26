@@ -1,0 +1,28 @@
+namespace sample
+
+test "dsl updates dispatch once with nested defaults and explicit null" {
+    let api = shop.Api.new()?
+    let op = api.mutation("UpdateUser") { m =>
+        m.update_user(.{ patch: .{ id: "42", nickname: .Null }, note: .Value(""), notify: false }) { u =>
+            shop.select2(u.id(),u.nickname())
+        }
+    }?
+    assert op.request().kind() == .Mutation
+    assert op.request().variables() == std.json.Value.parse("{\"note\":\"\",\"notify\":false,\"patch\":{\"id\":\"42\",\"nickname\":null}}")?
+    let body = "{\"data\":{\"updateUser\":{\"id\":\"42\",\"nickname\":null}}}"
+    provide { graphql_client.Recording([.Ok(graphql_client.RawReply.json(body))]) } {
+        let reply = graphql_client.execute(op)?
+        let result: (str,Option<str>) = graphql_client.require_data(reply)?.to_owned()
+        assert result.0 == "42" && result.1.is_none()
+        assert graphql_client.RecordingLog.request_count() == 1
+    }
+    provide { graphql_client.Recording([.Err(.Timeout),.Ok(graphql_client.RawReply.json(body))]) } {
+        assert (try graphql_client.execute(op)) is .Err(.Transport(.Timeout))
+        assert graphql_client.RecordingLog.request_count() == 1
+    }
+    let omitted = api.mutation("Minimal") { m =>
+        m.update_user(.{ patch: .{ id: "42" }, notify: true }) { u => u.id() }
+    }?
+    assert omitted.request().variables() == std.json.Value.parse("{\"notify\":true,\"patch\":{\"id\":\"42\"}}")?
+    assert !omitted.request().document().contains("note")
+}

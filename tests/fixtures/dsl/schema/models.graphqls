@@ -1,0 +1,17 @@
+interface Node { id: ID }
+interface Future { code: String! }
+type User implements Node @owner {
+  id: ID!
+  name: String!
+  manager: User
+  userID: String!
+  user_id: String!
+  match: String!
+  select2: String!
+}
+extend type User { nickname: String }
+type Dog implements Node { id: ID! bark: String! display: String! }
+type Cat implements Node { id: ID meow: String! display: String! }
+union Pet = Dog | Cat
+input Lookup @oneOf { id: ID slug: String }
+input Defaults { a: String b: String = null c: Boolean! = false d: [[Int]!]! = [[1,null],[]] }

@@ -1,0 +1,133 @@
+namespace graphql_client_codegen
+
+// Keep the type, reader specialization and expression in lockstep as the
+// GraphQL wrappers are applied from the leaf outwards.
+priv struct Projected { typ: str, reader: str, expression: str, scope: str = "" }
+
+priv fn Projected.wrap(mut out: Projected, list: bool) {
+    if list {
+        out.typ = "Vec<${out.typ}>"
+        out.reader = "graphql_client.ListReader<${out.reader}>"
+        out.expression = "graphql_client.list(${out.expression})"
+    } else {
+        out.typ = "Option<${out.typ}>"
+        out.reader = "graphql_client.Nullable<${out.reader}>"
+        out.expression = "graphql_client.nullable(${out.expression})"
+    }
+}
+
+priv fn project(s: DslSchema, plan: Plan, m: Member) -> Projected {
+    let wire = m.named_type
+    let out = if builtin(wire) is .Some(typ) {
+        let reader = "graphql_client.${spelling(wire,true)}Reader"
+        Projected { typ: move typ, reader: reader.clone(), expression: "$reader {}" }
+    } else {
+        let d = s.lookup(wire)
+        if d.composite {
+            Projected { typ: "T", reader: "graphql_client_dsl.ObjectReader<R>",
+                expression: "move child.reader", scope: d.scope.clone() }
+        } else {
+            Projected { typ: plan.find(wire).output.name.clone(), reader: d.reader.clone(),
+                expression: "${d.reader} {}" }
+        }
+    }
+    let i = m.items.len()
+    while i > 0 {
+        i -= 1
+        if m.items[i] { out.wrap(false) }
+        out.wrap(true)
+    }
+    if m.nullable { out.wrap(false) }
+    move out
+}
+
+priv fn emit_selector(s: DslSchema, plan: Plan, d: DslType, field: DslField, bound: bool, mut b: Buffer)
+        fails { OutputLimit } {
+    let out = project(s,plan,field.value.member)
+    let wire = quote(field.value.member.wire)
+    let method = if bound { field.bound.clone() } else { field.method.clone() }
+    let nested = !out.scope.is_empty()
+    let generics = if nested { "<T,R: graphql_client_dsl.Projection<T>>" } else { "" }
+    b.put("\npub fn ${d.scope}.$method$generics(scope: ${d.scope}, " )?
+    let arguments = ""
+    if !field.args.values.is_empty() {
+        let record = if bound { field.args.bindings.clone() } else { field.args.record.clone() }
+        let encode = if bound { field.args.bind.clone() } else { field.args.encode.clone() }
+        b.put("value: $record, ")?
+        arguments = ", arguments: $encode(value)"
+    }
+    b.put("alias: str = $wire")?
+    if nested {
+        b.put(",\n        choose: |${out.scope}| -> graphql_client_dsl.Pick<${out.scope},T,R>")?
+    }
+    b.put(")\n        -> graphql_client_dsl.Pick<${d.scope},${out.typ},graphql_client_dsl.Key<${out.reader}>> {\n")?
+    if nested {
+        b.put("    let child = graphql_client_dsl.children(choose(${out.scope} { limits: scope.limits }))\n")?
+    }
+    b.put("    graphql_client_dsl.field(scope, .{ parent: ${quote(d.wire)}, name: $wire, key: alias.clone(),\n")?
+    b.put("        signature: ${quote(field.value.signature)}, limits: scope.limits$arguments },\n")?
+    let tree = if nested { ", move child.tree" } else { "" }
+    b.put("        ${out.expression}$tree)\n}\n")?
+}
+
+fn emit_scope(s: DslSchema, plan: Plan, d: DslType, mut b: Buffer) fails { OutputLimit } {
+    b.put("\n@derive(Copy)\npub struct ${d.scope} { priv limits: graphql_client_dsl.Limits }\n")?
+    let typename = DslField { value: .{ member: .{ wire: "__typename", named_type: "String" },
+        signature: "String!" }, method: d.typename.clone() }
+    emit_selector(s,plan,d,typename,false,mut b)?
+    for f in d.fields {
+        emit_selector(s,plan,d,f,false,mut b)?
+        if !f.args.values.is_empty() { emit_selector(s,plan,d,f,true,mut b)? }
+    }
+    for tag in d.cases {
+        let scope = s.lookup(tag.wire).scope
+        b.put("\npub fn ${d.scope}.${tag.method}<T,R: graphql_client_dsl.Projection<T>>(scope: ${d.scope},\n")?
+        b.put("        choose: |$scope| -> graphql_client_dsl.Pick<$scope,T,R>)\n")?
+        b.put("        -> graphql_client_dsl.Pick<${d.scope},graphql_client_dsl.Branch<T>,graphql_client_dsl.Case<R>> {\n")?
+        b.put("    graphql_client_dsl.branch(scope, ${quote(d.wire)}, ${quote(tag.wire)}, scope.limits,\n")?
+        b.put("        choose($scope { limits: scope.limits }))\n}\n")?
+    }
+}
+
+fn emit_groups(s: DslSchema, mut b: Buffer) fails { OutputLimit } {
+    for n in 2..7 {
+        let results = ""
+        let readers = ""
+        let bounds = ""
+        let params = ""
+        let args = ""
+        for i in 1..=n {
+            if i > 1 {
+                results.push(",")
+                readers.push(",")
+                params.push(",\n        ")
+                args.push(", ")
+            }
+            results.push("T$i")
+            readers.push("R$i")
+            bounds.push(",R$i: graphql_client_dsl.Projection<T$i>")
+            params.push("move p$i: graphql_client_dsl.Pick<P,T$i,R$i>")
+            args.push("move p$i")
+        }
+        b.put("\npub fn ${s.groups[n-2]}<P,$results$bounds>(\n        $params)\n")?
+        b.put("        -> graphql_client_dsl.Pick<P,($results),graphql_client_dsl.Group$n<$readers>> {\n")?
+        b.put("    graphql_client_dsl.select$n($args)\n}\n")?
+    }
+}
+
+fn emit_api(s: DslSchema, mut b: Buffer) fails { OutputLimit } {
+    let api = s.api
+    b.put("\npub struct $api { priv schema: graphql_client_dsl.Schema }\n")?
+    b.put("\npub fn $api.new(limits: graphql_client_dsl.SchemaLimits = .{}) -> $api fails { graphql_client_dsl.BuildError } {\n")?
+    b.put("    .{ schema: ${s.schema_fn}(limits)? }\n}\n")?
+    for root in s.roots {
+        if root.0 == "subscription" { continue }
+        let kind = if root.0 == "query" { "Query" } else { "Mutation" }
+        let scope = s.lookup(root.1).scope
+        b.put("\npub fn $api.${root.0}<T,R: graphql_client_dsl.Projection<T> + graphql_client_dsl.BindTags>(api: $api, name: str,\n")?
+        b.put("        move options: graphql_client_dsl.Options = .{}, choose: |$scope| -> graphql_client_dsl.Pick<$scope,T,R>)\n")?
+        b.put("        -> graphql_client.Operation<T,graphql_client_dsl.RootReader<R>> fails { graphql_client_dsl.BuildError } {\n")?
+        b.put("    let picked = choose($scope { limits: options.limits })\n")?
+        b.put("    graphql_client_dsl.finish(api.schema, .$kind, name, move options, move picked)?\n}\n")?
+    }
+}

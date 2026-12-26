@@ -1,0 +1,206 @@
+namespace graphql_client_dsl
+
+pub struct Group2<R1, R2> { priv r1: R1, priv r2: R2 }
+
+impl<T1, T2, R1: Projection<T1>, R2: Projection<T2>> Projection<(T1, T2)> for Group2<R1, R2> {
+    fn project(reader: Self, data: std.json.Value, typename: str) -> (T1, T2) fails { graphql_client.DecodeError } {
+        let x1: T1 = reader.r1.project(data, typename)?
+        let x2: T2 = reader.r2.project(data, typename)?
+        (move x1, move x2)
+    }
+}
+
+impl<R1: BindTags, R2: BindTags> BindTags for Group2<R1, R2> {
+    fn bind_tags(mut reader: Self, keys: Vec<str>, mut cursor: u64) {
+        reader.r1.bind_tags(keys,mut cursor)
+        reader.r2.bind_tags(keys,mut cursor)
+    }
+}
+
+pub fn select2<P, T1, T2, R1: Projection<T1>, R2: Projection<T2>>
+        (move p1: Pick<P,T1,R1>,
+         move p2: Pick<P,T2,R2>)
+        -> Pick<P, (T1, T2), Group2<R1, R2>> {
+    let tree = move p1.tree
+    tree.join(move p2.tree)
+    let projection = Group2 {
+        r1: move p1.reader.projection,
+        r2: move p2.reader.projection
+    }
+    .{ tree: move tree, reader: .{ parent: move p1.reader.parent, projection: move projection } }
+}
+
+pub struct Group3<R1, R2, R3> { priv r1: R1, priv r2: R2, priv r3: R3 }
+
+impl<T1, T2, T3, R1: Projection<T1>, R2: Projection<T2>, R3: Projection<T3>> Projection<(T1, T2, T3)> for Group3<R1, R2, R3> {
+    fn project(reader: Self, data: std.json.Value, typename: str) -> (T1, T2, T3) fails { graphql_client.DecodeError } {
+        let x1: T1 = reader.r1.project(data, typename)?
+        let x2: T2 = reader.r2.project(data, typename)?
+        let x3: T3 = reader.r3.project(data, typename)?
+        (move x1, move x2, move x3)
+    }
+}
+
+impl<R1: BindTags, R2: BindTags, R3: BindTags> BindTags for Group3<R1, R2, R3> {
+    fn bind_tags(mut reader: Self, keys: Vec<str>, mut cursor: u64) {
+        reader.r1.bind_tags(keys,mut cursor)
+        reader.r2.bind_tags(keys,mut cursor)
+        reader.r3.bind_tags(keys,mut cursor)
+    }
+}
+
+pub fn select3<P, T1, T2, T3, R1: Projection<T1>, R2: Projection<T2>, R3: Projection<T3>>
+        (move p1: Pick<P,T1,R1>,
+         move p2: Pick<P,T2,R2>,
+         move p3: Pick<P,T3,R3>)
+        -> Pick<P, (T1, T2, T3), Group3<R1, R2, R3>> {
+    let tree = move p1.tree
+    tree.join(move p2.tree)
+    tree.join(move p3.tree)
+    let projection = Group3 {
+        r1: move p1.reader.projection,
+        r2: move p2.reader.projection,
+        r3: move p3.reader.projection
+    }
+    .{ tree: move tree, reader: .{ parent: move p1.reader.parent, projection: move projection } }
+}
+
+pub struct Group4<R1, R2, R3, R4> { priv r1: R1, priv r2: R2, priv r3: R3, priv r4: R4 }
+
+impl<T1, T2, T3, T4, R1: Projection<T1>, R2: Projection<T2>, R3: Projection<T3>, R4: Projection<T4>> Projection<(T1, T2, T3, T4)> for Group4<R1, R2, R3, R4> {
+    fn project(reader: Self, data: std.json.Value, typename: str) -> (T1, T2, T3, T4) fails { graphql_client.DecodeError } {
+        let x1: T1 = reader.r1.project(data, typename)?
+        let x2: T2 = reader.r2.project(data, typename)?
+        let x3: T3 = reader.r3.project(data, typename)?
+        let x4: T4 = reader.r4.project(data, typename)?
+        (move x1, move x2, move x3, move x4)
+    }
+}
+
+impl<R1: BindTags, R2: BindTags, R3: BindTags, R4: BindTags> BindTags for Group4<R1, R2, R3, R4> {
+    fn bind_tags(mut reader: Self, keys: Vec<str>, mut cursor: u64) {
+        reader.r1.bind_tags(keys,mut cursor)
+        reader.r2.bind_tags(keys,mut cursor)
+        reader.r3.bind_tags(keys,mut cursor)
+        reader.r4.bind_tags(keys,mut cursor)
+    }
+}
+
+pub fn select4<P, T1, T2, T3, T4, R1: Projection<T1>, R2: Projection<T2>, R3: Projection<T3>, R4: Projection<T4>>
+        (move p1: Pick<P,T1,R1>,
+         move p2: Pick<P,T2,R2>,
+         move p3: Pick<P,T3,R3>,
+         move p4: Pick<P,T4,R4>)
+        -> Pick<P, (T1, T2, T3, T4), Group4<R1, R2, R3, R4>> {
+    let tree = move p1.tree
+    tree.join(move p2.tree)
+    tree.join(move p3.tree)
+    tree.join(move p4.tree)
+    let projection = Group4 {
+        r1: move p1.reader.projection,
+        r2: move p2.reader.projection,
+        r3: move p3.reader.projection,
+        r4: move p4.reader.projection
+    }
+    .{ tree: move tree, reader: .{ parent: move p1.reader.parent, projection: move projection } }
+}
+
+pub struct Group5<R1, R2, R3, R4, R5> { priv r1: R1, priv r2: R2, priv r3: R3, priv r4: R4, priv r5: R5 }
+
+impl<T1, T2, T3, T4, T5, R1: Projection<T1>, R2: Projection<T2>, R3: Projection<T3>, R4: Projection<T4>, R5: Projection<T5>> Projection<(T1, T2, T3, T4, T5)> for Group5<R1, R2, R3, R4, R5> {
+    fn project(reader: Self, data: std.json.Value, typename: str) -> (T1, T2, T3, T4, T5) fails { graphql_client.DecodeError } {
+        let x1: T1 = reader.r1.project(data, typename)?
+        let x2: T2 = reader.r2.project(data, typename)?
+        let x3: T3 = reader.r3.project(data, typename)?
+        let x4: T4 = reader.r4.project(data, typename)?
+        let x5: T5 = reader.r5.project(data, typename)?
+        (move x1, move x2, move x3, move x4, move x5)
+    }
+}
+
+impl<R1: BindTags, R2: BindTags, R3: BindTags, R4: BindTags, R5: BindTags> BindTags for Group5<R1, R2, R3, R4, R5> {
+    fn bind_tags(mut reader: Self, keys: Vec<str>, mut cursor: u64) {
+        reader.r1.bind_tags(keys,mut cursor)
+        reader.r2.bind_tags(keys,mut cursor)
+        reader.r3.bind_tags(keys,mut cursor)
+        reader.r4.bind_tags(keys,mut cursor)
+        reader.r5.bind_tags(keys,mut cursor)
+    }
+}
+
+pub fn select5<P, T1, T2, T3, T4, T5, R1: Projection<T1>, R2: Projection<T2>, R3: Projection<T3>, R4: Projection<T4>, R5: Projection<T5>>
+        (move p1: Pick<P,T1,R1>,
+         move p2: Pick<P,T2,R2>,
+         move p3: Pick<P,T3,R3>,
+         move p4: Pick<P,T4,R4>,
+         move p5: Pick<P,T5,R5>)
+        -> Pick<P, (T1, T2, T3, T4, T5), Group5<R1, R2, R3, R4, R5>> {
+    let tree = move p1.tree
+    tree.join(move p2.tree)
+    tree.join(move p3.tree)
+    tree.join(move p4.tree)
+    tree.join(move p5.tree)
+    let projection = Group5 {
+        r1: move p1.reader.projection,
+        r2: move p2.reader.projection,
+        r3: move p3.reader.projection,
+        r4: move p4.reader.projection,
+        r5: move p5.reader.projection
+    }
+    .{ tree: move tree, reader: .{ parent: move p1.reader.parent, projection: move projection } }
+}
+
+pub struct Group6<R1, R2, R3, R4, R5, R6> { priv r1: R1, priv r2: R2, priv r3: R3, priv r4: R4, priv r5: R5, priv r6: R6 }
+
+impl<T1, T2, T3, T4, T5, T6, R1: Projection<T1>, R2: Projection<T2>, R3: Projection<T3>, R4: Projection<T4>, R5: Projection<T5>, R6: Projection<T6>> Projection<(T1, T2, T3, T4, T5, T6)> for Group6<R1, R2, R3, R4, R5, R6> {
+    fn project(reader: Self, data: std.json.Value, typename: str) -> (T1, T2, T3, T4, T5, T6) fails { graphql_client.DecodeError } {
+        let x1: T1 = reader.r1.project(data, typename)?
+        let x2: T2 = reader.r2.project(data, typename)?
+        let x3: T3 = reader.r3.project(data, typename)?
+        let x4: T4 = reader.r4.project(data, typename)?
+        let x5: T5 = reader.r5.project(data, typename)?
+        let x6: T6 = reader.r6.project(data, typename)?
+        (move x1, move x2, move x3, move x4, move x5, move x6)
+    }
+}
+
+impl<R1: BindTags, R2: BindTags, R3: BindTags, R4: BindTags, R5: BindTags, R6: BindTags> BindTags for Group6<R1, R2, R3, R4, R5, R6> {
+    fn bind_tags(mut reader: Self, keys: Vec<str>, mut cursor: u64) {
+        reader.r1.bind_tags(keys,mut cursor)
+        reader.r2.bind_tags(keys,mut cursor)
+        reader.r3.bind_tags(keys,mut cursor)
+        reader.r4.bind_tags(keys,mut cursor)
+        reader.r5.bind_tags(keys,mut cursor)
+        reader.r6.bind_tags(keys,mut cursor)
+    }
+}
+
+pub fn select6<P, T1, T2, T3, T4, T5, T6, R1: Projection<T1>, R2: Projection<T2>, R3: Projection<T3>, R4: Projection<T4>, R5: Projection<T5>, R6: Projection<T6>>
+        (move p1: Pick<P,T1,R1>,
+         move p2: Pick<P,T2,R2>,
+         move p3: Pick<P,T3,R3>,
+         move p4: Pick<P,T4,R4>,
+         move p5: Pick<P,T5,R5>,
+         move p6: Pick<P,T6,R6>)
+        -> Pick<P, (T1, T2, T3, T4, T5, T6), Group6<R1, R2, R3, R4, R5, R6>> {
+    let tree = move p1.tree
+    tree.join(move p2.tree)
+    tree.join(move p3.tree)
+    tree.join(move p4.tree)
+    tree.join(move p5.tree)
+    tree.join(move p6.tree)
+    let projection = Group6 {
+        r1: move p1.reader.projection,
+        r2: move p2.reader.projection,
+        r3: move p3.reader.projection,
+        r4: move p4.reader.projection,
+        r5: move p5.reader.projection,
+        r6: move p6.reader.projection
+    }
+    .{ tree: move tree, reader: .{ parent: move p1.reader.parent, projection: move projection } }
+}
+
+pub fn Pick.and<P,A,B,R: Projection<A>,S: Projection<B>>(move left: Pick<P,A,R>, move right: Pick<P,B,S>)
+        -> Pick<P,(A,B),Group2<R,S>> {
+    select2(move left, move right)
+}

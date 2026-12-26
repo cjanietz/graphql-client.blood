@@ -1,0 +1,49 @@
+namespace graphql_client_dsl
+
+/// A projected field owns its response key, including any alias.
+pub struct Key<R> {
+    priv parent: str
+    priv name: str
+    priv child: R
+}
+
+pub fn key<R>(parent: str, name: str, move child: R) -> Key<R> {
+    .{ parent: parent.clone(), name: name.clone(), child: move child }
+}
+
+impl<T, R: graphql_client.Reader<T>> graphql_client.Reader<T> for Key<R> {
+    fn expected(reader: Self) -> str { "${reader.parent}!" }
+    fn read(reader: Self, data: std.json.Value) -> T fails { graphql_client.DecodeError } {
+        if !data.is_object() { fail graphql_client.mismatch(reader.expected(), data) }
+        graphql_client.field(data, reader.name, reader.child)?
+    }
+}
+
+
+/// All members of a group project from the very same borrowed object. Its
+/// selected discriminator is resolved once, outside the group.
+pub trait Projection<T> {
+    fn project(reader: Self, data: std.json.Value, typename: str) -> T fails { graphql_client.DecodeError }
+}
+
+impl<T, R: graphql_client.Reader<T>> Projection<T> for Key<R> {
+    fn project(reader: Self, data: std.json.Value, typename: str) -> T fails { graphql_client.DecodeError } {
+        reader.read(data)?
+    }
+}
+
+pub struct ObjectReader<R> {
+    priv parent: str
+    priv projection: R
+    priv tag: str = ""
+}
+
+impl<T, R: Projection<T>> graphql_client.Reader<T> for ObjectReader<R> {
+    fn expected(reader: Self) -> str { "${reader.parent}!" }
+    fn read(reader: Self, data: std.json.Value) -> T fails { graphql_client.DecodeError } {
+        if !data.is_object() { fail graphql_client.mismatch(reader.expected(), data) }
+        if reader.tag.is_empty() { return reader.projection.project(data, "")? }
+        let name: str = graphql_client.field(data,reader.tag,graphql_client.StringReader {})?
+        reader.projection.project(data,name)?
+    }
+}

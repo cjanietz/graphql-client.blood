@@ -20,7 +20,7 @@ SDL or saved JSON --> schema index
                   transport reply -->+--> Response<T>
 ```
 
-M2 implements the execution path below `Operation<T,R>`. Both inputs above it are handwritten examples today. Sections 2–5 describe future generation and network features. These excerpts abbreviate the [public operation](../pkg/runtime/operation.blood), [value types](../pkg/runtime/values.blood) and [transport](../pkg/runtime/transport.blood).
+The [offline generator](../pkg/codegen/README.md) emits named operations or schema selectors. Both return the same `Operation<T,R>` and accept an application transport. Section 5 describes planned deployment features. These excerpts abbreviate the [public operation](../pkg/runtime/operation.blood), [value types](../pkg/runtime/values.blood) and [transport](../pkg/runtime/transport.blood).
 
 ```blood
 pub trait Reader<T> {
@@ -49,7 +49,7 @@ pub service Transport {
 
 ### First integration fixture
 
-The [named factory](../examples/named.blood.example) uses the runtime alone. The [typed projection](../examples/projection.blood.example) pairs each selection with an owned reader and uses the pinned GraphQL library to validate and print detached syntax. The [test host](../tests/runtime/host_tests.blood) stages these producers separately, without operation files or expected request data. Each recorded request must match this JSON with exact decoded `query` bytes and typed bindings.
+The [named factory](../examples/named.blood.example) uses the runtime alone. The [generated projection](../examples/projection.blood.example) pairs each selection with an owned reader and uses the pinned GraphQL library to validate and print detached syntax. The [test host](../tests/runtime/host_tests.blood) stages these producers separately, without schema files, operation files or expected request data. Each recorded request must match this JSON with exact decoded `query` bytes and typed bindings.
 
 ```json
 {
@@ -87,26 +87,26 @@ Preserve error messages, one-based locations, response paths with string keys an
 2. **Compile and validate.** Use `graphql.load_sources` and `graphql.schema.compile` for SDL, or `graphql.introspection.load` for one saved JSON response. Surface import notices and JSON paths. A snapshot can omit deprecated members even in strict mode. For `dsl`, traverse `schema.view().types()`, directives and declared roots directly. For file operations, load the named documents separately, call `graphql.index_documents` and validate the entire index once with `graphql.validate.document`. Require unique operation names for generated APIs.
 3. **Plan results.** Enumerate headers with `graphql.analyze.operation_at`. Call `graphql.analyze.operation` for each named operation. Read `variables()`, `dependencies()` and `result()` while the schema, source index, validated document and plan are live. Map the merged fields of each concrete branch into owned generator records. Keep response keys, type wrappers, presence conditions, origins and codecs separate. Use the dependency records to index fragment and schema-coordinate use. Follow reachable input definitions recursively with a visited set, including optional members absent from the query text.
 4. **Discriminate and print.** For abstract results with an unknown-type fallback, reuse a discriminator with `Unrestricted` coverage. `KnownTypes` only covers today's implementors. Where needed, insert a collision-free aliased `__typename` into the appropriate selection set, never at a subscription root. Hide synthetic fields from the public result. In preserve-document mode, diagnose missing coverage. After edits, validate and analyze the final document again. Use `graphql.print.operation` on that same syntax to preserve selection order and include exactly the reachable fragments. Record `graphql.print.format_version()` with the generated artifact.
-5. **Emit Blood.** Generate shared reachable inputs and codecs once, then operation-specific models and readers, schema selectors, or both. Honor field aliases exactly on the wire. Deterministically map GraphQL identifiers to Blood names. Handle `type`, `match`, helper names, filenames differing only in case, acronyms and names that collapse to the same spelling. Use an explicit override or a stable coordinate-based suffix. Preserve existing wire names in the encoder and decoder.
+5. **Emit Blood.** Generate shared reachable inputs and codecs once, then operation-specific models and readers or schema selectors. Honor field aliases exactly on the wire. Deterministically map GraphQL identifiers to Blood names. Handle `type`, `match`, helper names, filenames differing only in case, acronyms and names that collapse to the same spelling. Use a stable coordinate-based suffix. Preserve existing wire names in the encoder and decoder.
 6. **Escape and commit.** Use separate encoders for GraphQL source, JSON and Blood string literals. In Blood source escape `$` as `$$`. Quote documentation as comments line by line, and treat config type and function paths as identifiers, never raw code snippets. Emit sorted files with LF, a generator compatibility version and no timestamps. Stage complete outputs, verify ownership, then replace changed files with rollback on failure. Delete only unchanged previously generated files tracked in the target inventory. Protect manually edited files and symlink escapes. A second generation should write nothing.
 
-Use a pure `generate(target, sources)` interface returning a file set and diagnostics. Give each pass finite limits and bound aggregate source bytes, number of operations, analysis work, diagnostics and generated bytes per target. A failed operation invalidates the entire target. The CLI writes the successful file set into the consumer's package. A target with both outputs and a reusable fragment could produce this tree.
+The pure `generate(target, sources)` interface returns a file set or diagnostics. Each pass bounds aggregate input, operations, work, issues and generated bytes. A failed operation invalidates the entire target. Full generation supports separate `operations` and `dsl` targets. The `both` mode currently supports shared files only. The [Profile selectors](../examples/selectors.json) generate this tree.
 
 ```text
-shop/generated/
-  inputs.blood
-  enums.blood
+generated/catalog/
   scalars.blood
-  operations/profile.blood
-  fragments/user_card.blood         # when reusable
-  dsl/roots.blood                   # dsl or both
-  dsl/user.blood
+  dsl/api.blood
+  dsl/arguments.blood
   dsl/post.blood
+  dsl/query.blood
   dsl/schema.blood
+  dsl/selections.blood
+  dsl/user.blood
+  dsl/variables.blood
   .blood-gql-files.json             # ownership and content hashes
 ```
 
-Keep output proportional to the reachable selections in operations mode and to the schema's types, fields and arguments in DSL mode. Never expand recursive output relationships into an infinite model.
+Operations follow reachable selections. DSL output follows the schema's declarations. The [recursive measurements](dsl-measurements.md) exercise different traversal depths with one generated scope per composite type.
 
 ## 3. Mapping GraphQL to Blood
 
@@ -149,23 +149,23 @@ Use a generic `Pick<P,T,R>`. `P` is the parent schema scope, `T` is the exact pr
 | `u.name()` | `str` | Read the non-null `name` string. |
 | `u.nickname("label")` | `Option<str>` | Read `label`, accepting a JSON null. |
 | `u.posts(.{ first: 3 }) { p => p.title() }` | `Vec<str>` | Iterate `posts` and apply the title reader. |
-| `shop.select3(...)` | `(str, Option<str>, Vec<str>)` | All children must have the same parent scope. Read in constructor order. |
+| `catalog.select3(...)` | `(str, Option<str>, Vec<str>)` | All children must have the same parent scope. Read in constructor order. |
 | `q.user(...) { ... }` | `Option<(str, Option<str>, Vec<str>)>` | Apply the three readers only if `user` is non-null. |
 
 ### Generated API
 
-- Emit one selector scope per object or interface, plus typed case selectors for abstract types. A scalar method takes its declared arguments and optional alias. A composite method additionally requires a correctly scoped child selection. Required arguments have no default. Optional argument records can default to all omitted. Generate roots from the schema's actual names, including custom query, mutation and subscription root names.
+- Emit one selector scope per object, interface or union, plus typed case selectors for abstract types. A scalar method takes its declared arguments and optional alias. A composite method additionally requires a correctly scoped child selection. Required arguments have no default. Optional members default to omission. Generate query and mutation entry points only for mapped roots, including custom root names.
 - Offer `select2` through `select6` for flat tuples and `.and(other)` for arbitrary composition. Generate the small helpers once per target. A single pick needs no grouping. For large stable shapes, export the document to get named records. Measure generic specialization cost before increasing arities.
-- Generate `on_user` and `on_team` for a `SearchResult = User | Team` union. Each case takes a typed child selection and returns `Branch<T>` with `Matched(T)` or `Other(typename)`. The containing selector arranges one discriminator. Common interface fields can be grouped with cases. Support shared field groups as reusable picks and expose named document fragments as selectors in `both` mode.
+- Generate `on_user` and `on_team` for a `SearchResult = User | Team` union. Each case takes a typed child selection and returns `Branch<T>` with `Matched(T)` or `Other(typename)`. The containing selector reuses an unconditional discriminator or inserts a hidden, collision-free alias. Common interface fields can be grouped with cases.
 - `.include_if(flag)` and `.skip_if(flag)` produce `Presence<T>`. An application can also choose between same-typed picks in Blood. For choices with different return types, branch around execution or project a tagged case. Keep the two branch types explicit.
 - A mutation uses `api.mutation`. Preserve selection order even when aliases sort differently. The later streaming milestone adds `api.subscription` with a single legal root and reuses variable models, readers, errors and cancellation semantics.
 
 ### Finalization
 
-1. Build `shop.Api` once from generated, embedded schema data. Start with one validated in-memory index per instance. No network lookup and no schema parsing per operation. If large-schema benchmarks justify it, generate compact descriptor tables against the same schema view.
+1. Build `catalog.Api.new()?` once. The embedded validation SDL contains application declarations, defaults, effective OneOf markers and directive definitions. The payload also records the identity of each approved custom literal. These details ship in the binary. Input paths, source comments and snapshot metadata are excluded. Each instance compiles one in-memory schema and reuses it across operations.
 2. Walk the finished tree in selection order, visiting a field's arguments before its children. Assign automatic variable names by argument name, then stable numeric suffixes. Reserve explicit names first. Order declarations by first occurrence. Reuse an explicit variable handle only when types, defaults and bindings agree. Do not deduplicate by equal runtime values. Omitted arguments create neither a variable declaration nor a wire argument.
 3. Put application values in the JSON variable object, including directive arguments. Only validated GraphQL names can enter aliases, operation names or explicit variable names. Construct a `graphql.Node` document containing selections, variable definitions, discriminators and any named fragments. Pass `.Detached(root)` to `graphql.validate.document`. Analyze the validated document for final shape and dependency checks and print the same root once with `graphql.print.operation`. Return an owned `Operation<T,R>` that can outlive the tree.
-4. Expose read-only inspection of document, used coordinates and variable definitions independently of execution. A capture helper may return the text to a caller-controlled writer. Exclude runtime variable values, headers and credentials. Reject capture if the final tree is invalid.
+4. Borrow the final text with `op.request().document()` and the coordinates and variable definitions with `graphql_client_dsl.inspect(op.reader())`. The text includes explicit constant defaults. Bound values, extensions and credentials stay separate. A failed build provides no operation to export or send. See the [examples and limits](../pkg/dsl/README.md#inspection-and-limits).
 
 Blood catches unknown fields, wrong parent scope, bad argument types and missing child selections. Finalization catches dynamic name errors, conflicting aliases or variable bindings, impossible branches and resource limits. A server may still reject a structurally valid operation for application-specific reasons. Report the failing stage accurately.
 

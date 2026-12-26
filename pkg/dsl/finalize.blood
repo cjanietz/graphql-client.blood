@@ -1,0 +1,161 @@
+namespace graphql_client_dsl
+
+pub struct Inspection {
+    variables: Vec<Definition>
+    coordinates: Vec<str>
+}
+
+pub struct RootReader<R> {
+    priv reader: ObjectReader<R>
+    priv inspection: Inspection
+}
+
+impl<T,R: Projection<T>> graphql_client.Reader<T> for RootReader<R> {
+    fn expected(reader: Self) -> str { reader.reader.expected() }
+    fn read(reader: Self, data: std.json.Value) -> T fails { graphql_client.DecodeError } {
+        reader.reader.read(data)?
+    }
+}
+
+pub fn inspect<R>(reader: RootReader<R>) -> view Inspection { reader.inspection }
+
+// Detached nodes have synthetic locations. Relate a conflict back to the
+// occurrence's authored response path without exposing a compiler message.
+priv fn problem(report: graphql.DocumentReport, sites: Vec<Site>) -> BuildError {
+    let error = rejected(.Validate,report)
+    if report.issues().is_empty() { return move error }
+    let issue = report.issues()[0]
+    error.coordinate = issue.coordinate.clone() ?? ""
+    let first = Map.new<str,str>()
+    for s in sites {
+        if error.code == "FIELD_CONFLICT" {
+            if !issue.message.starts_with("Conflicting response key ${s.key}:") { continue }
+            // The same key can be selected under unrelated parent aliases.
+            // Only a repeated full response path is a candidate for a pair.
+            let .Some(earlier) = first.lookup(s.path) else {
+                first.insert(s.path.clone(),s.coordinate.clone())
+                continue
+            }
+            if !error.coordinate.is_empty() && s.coordinate != error.coordinate { continue }
+            error.coordinate = s.coordinate.clone()
+            error.related = "${s.path} ($earlier)"
+        } else if s.coordinate != error.coordinate {
+            continue
+        }
+        error.path = s.path.clone()
+        break
+    }
+    move error
+}
+
+priv fn confirm(c: Construction, move shape: graphql.analyze.SelectionShape, path: str) fails { BuildError } {
+    if c.tags.lookup(path) is .Some(key) {
+        let found = for i in 0..shape.discriminator_count() {
+            if shape.discriminator_at(i) is .Some(tag) && tag.key == key && tag.coverage == .Unrestricted {
+                break true
+            }
+        } else { false }
+        if !found { fail BuildError { stage: .Shape, code: "DISCRIMINATOR", path: nested_path(path,key) } }
+    }
+    for i in 0..shape.len() {
+        let .Some(branch) = shape.at(i) else { continue }
+        for j in 0..branch.len() {
+            let .Some(field) = branch.at(j) else { continue }
+            let site = nested_path(path,field.key().to_owned())
+            for k in 0..field.occurrence_count() {
+                let .Some(occ) = field.occurrence_at(k) else { continue }
+                let .Some(d) = occ.declaration() else { continue }
+                let .Some(p) = occ.parent() else { continue }
+                let coord = "${p.name()}.${d.name()}"
+                let .Some(r) = d.type_ref() else { fail BuildError { stage: .Shape, code: "TYPE", path: move site } }
+                if c.signatures.lookup("$site/$coord") != .Some(r.text()) || !field.type_ref().is_subtype_of(r) {
+                    fail BuildError { stage: .Shape, code: "OCCURRENCE", path: move site, coordinate: move coord }
+                }
+            }
+            if field.children() is .Some(child) { confirm(c,child,site)? }
+        }
+    }
+}
+
+priv fn check_document(c: Construction, move schema: graphql.schema.SchemaView, node: graphql.Node, name: str,
+                       kind: str, root: str) -> Vec<str> fails { BuildError } {
+    let limits = c.vars.limits
+    let validation = graphql.validate.Options { max_work: limits.validation_work, max_spreads: 0,
+        max_field_pairs: limits.field_pairs, max_issues: limits.issues }
+    let doc = match move graphql.validate.document(move schema,.Detached(node),validation) {
+        .Ok(d) => move d,
+        .Err(report) => fail problem(report,c.sites)
+    }
+    let analysis = graphql.analyze.Options { max_work: limits.analysis_work, max_spreads: 0,
+        max_records: limits.records, max_issues: limits.issues }
+    let plan = match move graphql.analyze.operation(doc,.Named(name.clone()),analysis) {
+        .Ok(p) => move p,
+        .Err(report) => fail rejected(.Analyze,report)
+    }
+    if plan.header().kind() != kind || plan.header().root().name() != root || plan.variables().len() != c.vars.definitions.len() {
+        fail BuildError { stage: .Shape, code: "HEADER" }
+    }
+    for i in 0..plan.variables().len() {
+        let .Some(v) = plan.variables().at(i) else { fail BuildError { stage: .Shape, code: "VARIABLE" } }
+        if v.name() != c.vars.definitions[i].name || v.type_ref().text() != c.vars.definitions[i].signature {
+            fail BuildError { stage: .Shape, code: "VARIABLE" }
+        }
+    }
+    confirm(c,plan.result(),"")?
+    let coordinates: Vec<str> = []
+    let refs = plan.dependencies().references()
+    for i in 0..refs.len() {
+        if refs.at(i) is .Some(link) && link.declaration().coordinate() is .Some(coord) {
+            coordinates.push(move coord)
+        }
+    }
+    move coordinates
+}
+
+priv fn prepare(schema: Schema, kind: graphql_client.OperationKind, name: str, move options: Options,
+                move tree: Selections, move tags: Map<str,str>) -> (graphql_client.Request,Inspection) fails { BuildError } {
+    let limits = options.limits
+    let v = schema.owner.view()
+    if kind == .Subscription { fail BuildError { stage: .Selection, code: "SUBSCRIPTION" } }
+    let keyword = if kind == .Query { "query" } else { "mutation" }
+    let .Some(root) = v.root(keyword) else { fail BuildError { stage: .Shape, code: "ROOT" } }
+    let c = Construction { vars: .{ limits, left: limits.binding_bytes }, tags: move tags }
+    let node = c.document(move tree,move options.directives,keyword,name,root.name(),v)?
+    let coordinates = check_document(c,move v,node,name,keyword,root.name())?
+    let print = graphql.print.Options { max_bytes: limits.print_bytes, max_depth: 64, max_spreads: 0, max_issues: limits.issues }
+    let document = match move graphql.print.operation(.Detached(node),.Named(name.clone()),print) {
+        .Ok(text) => move text,
+        .Err(report) => fail rejected(.Print,report)
+    }
+    let encoded = try graphql_client.encode_request(.{ kind, name: name.clone(), document: move document,
+        variables: c.vars.json.finish(), extensions: move options.extensions, limits: options.request })
+    let info = Inspection { variables: move c.vars.definitions, coordinates: move coordinates }
+    match move encoded {
+        .Ok(req) => (move req,move info),
+        .Err(error) => {
+            if error is .Limit(budget) { fail BuildError { stage: .Request, code: "$budget" } }
+            fail BuildError { stage: .Request, code: "INVALID_REQUEST" }
+        }
+    }
+}
+
+/// Finalize a single named document. Only the runtime can dispatch it.
+pub fn finish<P,T,R: Projection<T> + BindTags>(schema: Schema, kind: graphql_client.OperationKind, name: str,
+        move options: Options, move pick: Pick<P,T,R>) -> graphql_client.Operation<T,RootReader<R>> fails { BuildError } {
+    if !valid_name(name,options.limits.name_bytes) { fail BuildError { stage: .Name, code: "OPERATION_NAME" } }
+    let tree = move pick.tree
+    let projection = move pick.reader
+    let assigned = try assign_tags(mut tree,mut projection,options.limits)
+    let tags = match move assigned {
+        .Ok(keys) => move keys,
+        .Err(error) => { error.operation = name.clone(); fail move error }
+    }
+    let prepared = try prepare(schema,kind,name,move options,move tree,move tags)
+    match move prepared {
+        .Err(error) => { error.operation = name.clone(); fail move error },
+        .Ok(parts) => {
+            let reader = RootReader { reader: move projection, inspection: move parts.1 }
+            graphql_client.operation(move parts.0,move reader)
+        }
+    }
+}

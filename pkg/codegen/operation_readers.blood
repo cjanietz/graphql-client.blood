@@ -26,6 +26,13 @@ priv fn reader_start(reader: str, data: str, wire: str, flags: str, mut b: Buffe
     b.put("    fn read(reader: Self, data: std.json.Value) -> $data fails { graphql_client.DecodeError } {\n")?
 }
 
+fn emit_leaf_reader(plan: Plan, wire: str, reader: str, mut b: Buffer) fails { OutputLimit } {
+    let out = plan.find(wire).output
+    reader_start(reader,out.name,wire,"",mut b)?
+    b.put("        let .Ok(value) = try ${out.adapter}(data) else { fail graphql_client.mismatch(reader.expected(),data) }\n")?
+    b.put("        move value\n    }\n}\n")?
+}
+
 fn emit_readers(plan: Plan, unit: Executable, mut b: Buffer) fails { OutputLimit } {
     if !unit.flags.is_empty() {
         b.put("\n@derive(Copy)\nstruct ${unit.flags} {\n")?
@@ -33,10 +40,7 @@ fn emit_readers(plan: Plan, unit: Executable, mut b: Buffer) fails { OutputLimit
         b.put("}\n")?
     }
     for leaf in unit.leaves {
-        let out = plan.find(leaf.wire).output
-        reader_start(leaf.reader,out.name,leaf.wire,"",mut b)?
-        b.put("        let .Ok(value) = try ${out.adapter}(data) else { fail graphql_client.mismatch(reader.expected(),data) }\n")?
-        b.put("        move value\n    }\n}\n")?
+        emit_leaf_reader(plan,leaf.wire,leaf.reader,mut b)?
     }
     for model in unit.models {
         reader_start(model.reader,model.name,model.wire,unit.flags,mut b)?

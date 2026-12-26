@@ -1,0 +1,20 @@
+namespace sample
+
+test "dsl instrumentation one load per API and one final print per successful build" {
+    provide { graphql_client_dsl.Count } {
+        let api = shop.Api.new()?
+        assert graphql_client_dsl.Counter.counts() == (1,0)
+        let one = api.query("One") { q => q.user(.{ id: "42" }) { u => u.name() } }?
+        assert graphql_client_dsl.Counter.counts() == (1,1)
+        let bad = try api.query("Bad") { q =>
+            q.user(.{ id: "42" }) { u => shop.select2(u.name("same"),u.nickname("same")) }
+        }
+        assert bad.is_err() && graphql_client_dsl.Counter.counts() == (1,1)
+        let two = api.query("Two") { q => q.user(.{ id: "42" }) { u => u.nickname() } }?
+        let reply = graphql_client.decode_response(one,graphql_client.RawReply.json("{\"data\":{\"user\":null}}"))?
+        assert reply.data is .Value(.None) && two.request().name() == "Two"
+        assert graphql_client_dsl.Counter.counts() == (1,2)
+        let _ = shop.Api.new()?
+        assert graphql_client_dsl.Counter.counts() == (2,2)
+    }
+}

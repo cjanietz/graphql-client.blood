@@ -3,7 +3,7 @@
 `graphql_client_codegen` has no host grants. Embed it with `read_config(text)?` to obtain a
 `Vec<Selection>` or construct a `Target` directly. A selection pairs its target with unresolved
 schema patterns, document patterns and an output path. Supply the actual buffers to
-`generate(target, sources)` for complete operations or `generate_shared(target, sources)`
+`generate(target, sources)` for complete operations or selectors and `generate_shared(target, sources)`
 for shared files in any mode. Names are unique logical labels used for diagnostics, so they
 can describe editor buffers that have never been saved.
 
@@ -20,8 +20,9 @@ let result = graphql_client_codegen.generate(target, sources)
 For `.Operations` and `.Both` set `documents` to a nonempty vector of named buffers.
 `.Ok(Generation)` owns ordered `files` with relative paths and UTF-8 text plus `notices`.
 `.Err(Report)` owns diagnostics and a truncation flag. Neither result borrows a source.
-Only the command resolves paths and writes files. Full `.Dsl` and `.Both`
-requests return `UNAVAILABLE_EMITTER`. Shared-only callers can migrate from
+Only the command resolves paths and writes files. For `.Dsl` omit documents
+and pass just the schema. Full `.Both` requests return `UNAVAILABLE_EMITTER`.
+Shared-only callers can migrate from
 `generate` and `generate_with` to `generate_shared` and `generate_shared_with`.
 
 ## Version 1 configuration
@@ -66,6 +67,7 @@ Cover the application schema from a saved introspection result. No documents are
 ```
 
 Share input files across targets with independent namespaces and output directories.
+Use `--shared-only` for this batch or select `--target admin` for full DSL output.
 
 ```json
 {
@@ -131,7 +133,7 @@ For full operation output the same division bounds retained syntax, selected
 fields, response paths and condition traversal. Repeated fragment references
 retain their spreads. A printed standalone document consumes its actual UTF-8
 bytes from a target-wide printing allowance of `outputBytes`. The renderer
-independently counts all bytes of shared and operation files, including headers,
+independently counts all bytes of shared, operation and DSL files, including headers,
 escaping and final newlines, against that same limit. A diagnostic such as
 `print Profile`, `conditions Profile` or `render Profile` gives the failing
 stage and operation. An exhausted budget returns only a report, even when
@@ -173,8 +175,12 @@ line comments. A literal dollar sign in a Blood string is written as `$$`.
 
 ## Consuming the files
 
-Generate into a source directory for the configured namespace. The consumer needs
-only `graphql_client`. The [compiled consumer](../../tests/generated/values_tests.blood)
+Generate into a source directory for the configured namespace. Install
+`graphql_client_dsl` for [schema selectors](../dsl/README.md). Compile the
+shared files and the entire `dsl/` directory, including the validation schema.
+Each API instance loads it once. Host grants and the generator stay outside
+the application. Shared-only and named clients need just `graphql_client`.
+The [compiled consumer](../../tests/generated/values_tests.blood)
 uses the [shared fixture](../../tests/fixtures/codegen/README.md) and imports no
 tooling. For example, an operation using `Patch!` gives the following calls.
 

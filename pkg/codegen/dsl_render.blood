@@ -1,0 +1,44 @@
+namespace graphql_client_codegen
+
+priv fn add_file(path: str, move b: Buffer, mut left: u64, mut files: Vec<File>) {
+    if !b.text.is_empty() {
+        left = b.left
+        files.push(.{ path: path.clone(), text: move b.text })
+    }
+}
+
+fn render_dsl(t: Target, plan: Plan, s: DslSchema, mut files: Vec<File>) fails { OutputLimit } {
+    let left = t.limits.output_bytes
+    for f in files { left -= f.text.len() }
+    for role in ["api","schema","arguments","readers","variables","directives","selections"] {
+        let b = Buffer { ns: t.ns.clone(), left, dsl: true }
+        match role {
+            "api" => emit_api(s,mut b)?,
+            "schema" => emit_validation(s,mut b)?,
+            "arguments" => {
+                for d in s.types {
+                    for f in d.fields { emit_arguments(f.args,plan,mut b)? }
+                }
+            },
+            "readers" => {
+                for d in s.types {
+                    if !d.reader.is_empty() {
+                        emit_leaf_reader(plan,d.wire,d.reader,mut b)?
+                        b.put("\nimpl graphql_client_dsl.BindTags for ${d.reader} {}\n")?
+                    }
+                }
+            },
+            "variables" => emit_variables(s,plan,mut b)?,
+            "directives" => emit_directives(s,plan,mut b)?,
+            _ => emit_groups(s,mut b)?
+        }
+        add_file("dsl/$role.blood",move b,mut left,mut files)
+    }
+    for d in s.types {
+        if !d.composite { continue }
+        let b = Buffer { ns: t.ns.clone(), left, dsl: true }
+        emit_scope(s,plan,d,mut b)?
+        add_file(d.file,move b,mut left,mut files)
+    }
+    files.sort_by { a, b => a.path.cmp(b.path) }
+}

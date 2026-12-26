@@ -1,0 +1,46 @@
+namespace graphql_client_dsl
+
+@derive(Copy)
+pub struct SchemaLimits {
+    bytes: u64 = 33554432
+    work: u64 = 10000000
+    definitions: u64 = 100000
+    issues: u64 = 10
+}
+
+pub struct Schema { priv owner: graphql.schema.Schema }
+
+/// The embedded schema was validated during generation. Reload it using
+/// exactly the previously observed custom literal occurrences, in order.
+pub fn load_schema(text: str, approved: Vec<(str,str,str)>, limits: SchemaLimits) -> Schema fails { BuildError } {
+    if text.len() > limits.bytes { fail BuildError { stage: .ParseSchema, code: "SCHEMA_BYTES" } }
+    let inputs: Vec<graphql.SourceInput> = [.{ name: "schema.graphqls", text: text.clone() }]
+    let options = graphql.Options { max_bytes: limits.bytes, max_tokens: limits.work,
+        max_comments: limits.work, max_depth: 64 }
+    let parsed = match move graphql.load_sources(inputs,options,limits.issues) {
+        .Ok(s) => move s,
+        .Err(report) => fail rejected(.ParseSchema,report)
+    }
+    let owner = match move graphql.schema.compile(move parsed,.{
+        max_definitions: limits.definitions, max_issues: limits.issues, max_work: limits.work, scalar_policy: .Opaque
+    }) {
+        .Ok(s) => move s,
+        .Err(report) => fail rejected(.CompileSchema,report)
+    }
+    let v = owner.view()
+    if approved.len() != v.unchecked_count() {
+        fail BuildError { stage: .SchemaLiterals, code: "OCCURRENCE_COUNT" }
+    }
+    let print = graphql.print.Options { max_bytes: limits.bytes, max_depth: 64, max_issues: limits.issues }
+    for i in 0..approved.len() {
+        let .Some(u) = v.unchecked_at(i) else { fail BuildError { stage: .SchemaLiterals, code: "MISSING" } }
+        let .Ok(value) = graphql.print.value(u.literal().syntax(),print) else {
+            fail BuildError { stage: .SchemaLiterals, code: "LITERAL" }
+        }
+        let item = approved[i]
+        if u.scalar() != item.0 || (u.coordinate() ?? "") != item.1 || value != item.2 {
+            fail BuildError { stage: .SchemaLiterals, code: "UNAPPROVED_LITERAL" }
+        }
+    }
+    .{ owner: move owner }
+}
