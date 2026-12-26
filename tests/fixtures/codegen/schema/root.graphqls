@@ -1,0 +1,21 @@
+scalar DateTime
+scalar Metadata
+scalar Unused
+enum State { ON OFF Unknown }
+enum Priority { LOW HIGH }
+type Query {
+  item(id: ID!): Item
+  search(by: Lookup): Result
+}
+type Mutation { save(patch: Patch!, rows: Rows): Item! }
+type Item {
+  id: ID!
+  state: State!
+  at: DateTime
+  count: Int!
+  rate: Float!
+  active: Boolean!
+  title: String!
+}
+type Note { metadata: Metadata! }
+union Result = Item | Note

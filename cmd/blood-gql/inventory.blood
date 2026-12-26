@@ -1,0 +1,65 @@
+namespace blood_gql
+
+fn inventory_name() -> str { ".blood-gql-files.json" }
+
+fn digest(text: str) -> str {
+    "blake3:${std.enc.hex_32(std.hash.blake3(text))}"
+}
+
+fn inventory(item: Prepared) -> str {
+    let output = "{\"version\":1,\"target\":${std.json.encode(item.name)},\"scope\":\"shared\",\"generator\":1,\"files\":["
+    let paths = graphql_client_codegen.shared_paths()
+    let comma = false
+    for path in paths {
+        for file in item.files {
+            if file.path != path { continue }
+            if comma { output.push(",") }
+            output.push("\n  {\"path\":\"$path\",\"hash\":\"${digest(file.text)}\"}")
+            comma = true
+        }
+    }
+    output.push("\n]}\n")
+    move output
+}
+
+priv fn count_fields(v: std.json.Value, expected: u64) -> bool {
+    v is .Object { keys, .. } && keys.len() == expected
+}
+
+priv fn version(v: std.json.Value, key: str) -> bool {
+    v.get_view(key) is .Some(x) && x.as_u64() == .Some(1)
+}
+
+priv fn string(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) && x.as_str() is .Some(s) { return s.clone() }
+    ""
+}
+
+priv fn valid_hash(hash: str) -> bool {
+    hash.len() == 71 && hash.starts_with("blake3:") && hash.get_view(7,71) is .Some(hex)
+        && std.enc.is_lower_hex(hex)
+}
+
+fn parse_inventory(text: str, target: str) -> Map<str,str> fails { Problem } {
+    let name = inventory_name()
+    let v = graphql_client_codegen.metadata_json(text) ?? fail problem(target,name,"malformed ownership inventory")
+    if !count_fields(v,5) || !version(v,"version") || !version(v,"generator") ||
+        string(v,"target") != target || string(v,"scope") != "shared" {
+        fail problem(target,name,"foreign or unsupported ownership inventory")
+    }
+    let paths = graphql_client_codegen.shared_paths()
+    let hashes = Map.new<str,str>()
+    if v.get_view("files") is .Some(list) && list is .List { items } {
+        for i in 0..items.len() {
+            let item = items.get(i)
+            let path = string(item,"path")
+            let hash = string(item,"hash")
+            if !count_fields(item,2) || !paths.contains(path) || !valid_hash(hash) || hashes.contains(path) {
+                fail problem(target,name,"invalid or duplicate ownership entry at /files/$i")
+            }
+            hashes.insert(move path,move hash)
+        }
+        return move hashes
+    }
+    fail problem(target,name,"expected an ownership files array")
+}

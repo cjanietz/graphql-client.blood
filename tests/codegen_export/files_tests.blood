@@ -1,0 +1,42 @@
+namespace codegen_export
+
+// A configured symbol is text. It must never invoke host application code.
+pub fn write_date(value: str) -> Option<std.json.Value> {
+    assert false
+    .None
+}
+
+priv fn source(name: str) -> graphql_client_codegen.Source
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    .{ name: name.clone(), text: std.sys.Fs.read_text("fixture/$name")? }
+}
+
+// The test host is separate from the grant-free caller. Save only the result
+// of the public generator so downstream builds need no schema or compiler.
+test "direct shared files" {
+    provide { std.sys.Host } {
+        for label in ["operations","snapshot","both","both-json","dsl","dsl-json"] {
+            let mode: graphql_client_codegen.Mode = match label {
+                "dsl" | "dsl-json" => .Dsl, "both" | "both-json" => .Both, _ => .Operations
+            }
+            let t = graphql_client_codegen.Target { name: "shop", ns: "sample", mode: mode }
+            t.scalars.insert("DateTime", .Typed { input: "Instant", output: "DisplayTime",
+                                                 encode: "write_date", decode: "read_date" })
+            t.scalars.insert("Metadata", .Opaque)
+            t.scalars.insert("Unused", .Opaque)
+            let schema: graphql_client_codegen.Schema = if label == "snapshot" || label.ends_with("-json") {
+                .Snapshot(source("schema/introspection.json")?)
+            } else {
+                .Sdl([source("schema/root.graphqls")?,source("schema/inputs.graphqls")?])
+            }
+            let s = graphql_client_codegen.Sources { schema: move schema }
+            if mode != .Dsl {
+                s.documents = [source("operations/item.graphql")?,source("operations/save.graphql")?,
+                               source("operations/fragments/summary.graphql")?]
+            }
+            let .Ok(g) = graphql_client_codegen.generate(t,s) else { assert false; return }
+            assert g.files.len() == 4 && g.notices.issues.is_empty()
+            for f in g.files { std.sys.write_text("direct/$label/${f.path}",f.text)? }
+        }
+    }
+}

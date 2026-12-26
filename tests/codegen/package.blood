@@ -1,0 +1,5 @@
+Package {
+    name: "codegen_checks"
+    caps: []
+    deps: [Dep { name: "graphql_client_codegen", caps: [] }]
+}

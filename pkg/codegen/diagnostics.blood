@@ -1,0 +1,119 @@
+namespace graphql_client_codegen
+
+@derive(Copy)
+struct Stop {}
+
+// Failure is independent of issue retention. Never let a full warning list
+// hide an error, even when the caller requests zero diagnostics.
+struct Log {
+    name: str
+    limit: u64
+    report: Report = .{}
+    failed: bool = false
+}
+
+fn Log.record(mut log: Log, move d: Diagnostic) {
+    if d.severity == .Error { log.failed = true }
+    if log.report.issues.len() >= log.limit {
+        log.report.truncated = true
+        if d.severity == .Error {
+            for i in 0..log.report.issues.len() {
+                if log.report.issues[i].severity == .Warning {
+                    log.report.issues[i] = move d
+                    return
+                }
+            }
+        }
+        return
+    }
+    log.report.issues.push(move d)
+}
+
+fn Log.issue(mut log: Log, stage: str, code: str, message: str, move at: Site) {
+    let d = Diagnostic { target: log.name.clone(), stage: stage.clone(), code: code.clone(),
+                         message: message.clone(), primary: move at }
+    log.record(move d)
+}
+
+fn Log.finish(move log: Log) -> Report {
+    log.report.issues.sort_by { a, b =>
+        if a.primary.source != b.primary.source { a.primary.source.cmp(b.primary.source) }
+        else if a.primary.line != b.primary.line { a.primary.line.cmp(b.primary.line) }
+        else if a.primary.column != b.primary.column { a.primary.column.cmp(b.primary.column) }
+        else if a.primary.pointer != b.primary.pointer { a.primary.pointer.cmp(b.primary.pointer) }
+        else if a.code != b.code { a.code.cmp(b.code) }
+        else { a.message.cmp(b.message) }
+    }
+    log.report
+}
+
+priv fn site(origin: graphql.Origin, position: Option<graphql.Position>, path: Option<str>) -> Site {
+    let name = match origin {
+        .Label { name } => name.clone(),
+        .Source { name, .. } => name.clone(),
+        .Synthetic => ""
+    }
+    let at = Site { source: move name, pointer: path.clone() ?? "" }
+    if position is .Some(pos) { at.line = pos.line; at.column = pos.column }
+    at
+}
+
+fn located(node: graphql.LocatedNode) -> Site {
+    site(node.origin(), node.position(), .None)
+}
+
+fn declaration_site(d: graphql.schema.Declaration) -> Site {
+    site(d.origin(), d.located().position(), d.json_path())
+}
+
+// Converting a byte offset to a line and column scans a source prefix.
+// Retain the owned origin in the plan and resolve only the failing use.
+struct Mark { origin: graphql.Origin, pointer: Option<str> = .None }
+
+fn Mark.resolve(mark: Mark, sources: Sources) -> Site {
+    if mark.origin is .Source { name, span } {
+        for doc in sources.documents {
+            if doc.name == name {
+                return site(mark.origin,.Some(graphql.position(doc.text,span.start)),mark.pointer)
+            }
+        }
+        match sources.schema {
+            .Sdl(files) => {
+                for file in files {
+                    if file.name == name {
+                        return site(mark.origin,.Some(graphql.position(file.text,span.start)),mark.pointer)
+                    }
+                }
+            },
+            .Snapshot(s) => return site(mark.origin,.Some(graphql.position(s.text,span.start)),mark.pointer)
+        }
+    }
+    site(mark.origin,.None,mark.pointer)
+}
+
+fn Log.import_errors(mut log: Log, stage: str, report: graphql.DocumentReport) {
+    log.failed = true
+    if report.truncated() { log.report.truncated = true }
+    for i in 0..report.issues().len() {
+        let issue = report.issues()[i]
+        let d = Diagnostic {
+            target: log.name.clone(), stage: stage.clone(), code: issue.code.clone(),
+            message: issue.message.clone(), coordinate: issue.coordinate.clone() ?? "",
+            primary: site(issue.primary, report.position(i), report.json_path(i))
+        }
+        for j in 0..issue.related.len() {
+            d.related.push(site(issue.related[j], report.related_position(i,j), report.related_json_path(i,j)))
+        }
+        log.record(move d)
+    }
+}
+
+fn Log.literal(mut log: Log, target: Target, scalar: str, stage: str, coordinate: str, move at: Site) {
+    let allowed = target.allow_unchecked_literals.contains(scalar)
+    let d = Diagnostic {
+        target: log.name.clone(), stage: stage.clone(), code: "UNCHECKED_LITERAL",
+        severity: if allowed { .Warning } else { .Error },
+        message: "Unchecked literal for $scalar", coordinate: coordinate.clone(), primary: move at
+    }
+    log.record(move d)
+}

@@ -1,0 +1,16 @@
+namespace sample
+
+pub struct Instant { epoch: i32 }
+pub struct DisplayTime { label: str }
+
+fn write_date(value: Instant) -> Option<std.json.Value> {
+    if value.epoch < 0 { return .None }
+    .Some(.Str { value: "d:${value.epoch}" })
+}
+
+fn read_date(data: std.json.Value) -> Option<DisplayTime> {
+    if data.as_str() is .Some(s) && s.starts_with("d:") {
+        return .Some(.{ label: move s })
+    }
+    .None
+}

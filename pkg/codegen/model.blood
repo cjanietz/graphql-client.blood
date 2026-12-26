@@ -1,0 +1,73 @@
+namespace graphql_client_codegen
+
+/// The mode determines reachability. Shared generation always uses the same
+/// conversions, regardless of which future emitter will consume them.
+@derive(Copy, Eq)
+pub enum Mode { Operations, Dsl, Both }
+
+pub enum Scalar {
+    Typed { input: str, output: str, encode: str, decode: str },
+    Opaque
+}
+
+/// Inclusive limits. The work allowance is shared across operation plans.
+@derive(Copy, Eq)
+pub struct Limits {
+    sources: u64 = 1024
+    source_bytes: u64 = 16777216
+    operations: u64 = 256
+    work: u64 = 10000000
+    issues: u64 = 100
+    output_bytes: u64 = 33554432
+}
+
+pub struct Target {
+    name: str
+    ns: str
+    mode: Mode
+    compatible: bool = false
+    scalars: Map<str, Scalar> = Map.new<str, Scalar>()
+    allow_unchecked_literals: Vec<str> = []
+    limits: Limits = .{}
+}
+
+/// Only the CLI expands patterns. The library treats source names as labels.
+pub struct Selection {
+    target: Target
+    schema: Vec<str>
+    documents: Vec<str> = []
+    out: str
+}
+
+pub struct Source { name: str, text: str }
+pub enum Schema { Sdl(Vec<Source>), Snapshot(Source) }
+pub struct Sources { schema: Schema, documents: Vec<Source> = [] }
+
+pub struct Site {
+    source: str = ""
+    line: u64 = 0
+    column: u64 = 0
+    pointer: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum Severity { Error, Warning }
+
+pub struct Diagnostic {
+    target: str
+    stage: str
+    code: str
+    severity: Severity = .Error
+    message: str
+    primary: Site = .{}
+    related: Vec<Site> = []
+    coordinate: str = ""
+}
+
+pub struct Report {
+    issues: Vec<Diagnostic> = []
+    truncated: bool = false
+}
+
+pub struct File { path: str, text: str }
+pub struct Generation { files: Vec<File> = [], notices: Report = .{} }

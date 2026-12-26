@@ -6,7 +6,7 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from checks import ROOT, CheckError, blood_json, check_and_lint, rejected, require, test_suite
+from checks import ROOT, CheckError, blood_json, check_and_lint, rejected, require, required_suite, test_suite
 from interop import verify_server
 from profile import compare_request
 from reference import PROFILE, expected, read_json
@@ -14,20 +14,6 @@ from workspace import copy_workspace, runtime_workspace
 
 CONSUMERS = ("named", "projection")
 HOST = ROOT / "tests/runtime"
-
-
-def required_suite(dest, name, mode, selection, minimum):
-    tests = test_suite(dest, name, mode, selection)
-    require(len(tests) >= minimum, f"{name} {mode}: missing required cases")
-    # Blood 0.0.20 refuses a zero-match filter before it returns suite counts.
-    try:
-        test_suite(dest, name, mode, selection + "intentionally absent case")
-    except CheckError as error:
-        require(f"{name} {mode}:" in str(error) and
-                ("no matching tests" in str(error) or "empty or incomplete test selection" in str(error)),
-                f"Unexpected empty-selection failure: {error}")
-    else:
-        raise CheckError(f"{name} {mode}: an empty selection passed")
 
 
 def stage_consumer(dest, name):

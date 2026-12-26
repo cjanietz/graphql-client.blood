@@ -1,0 +1,113 @@
+namespace graphql_client_codegen
+
+// Symbols are always derived from validated GraphQL names. A capital starts
+// a word after lowercase or digits and at the end of a run of capitals.
+fn spelling(s: str, pascal: bool) -> str {
+    let result = ""
+    let start = true
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 95 { start = true; continue }
+        if !start && std.text.is_ascii_upper(c) {
+            start = !std.text.is_ascii_upper(s.byte(i-1))
+                 || (i+1 < s.len() && std.text.is_ascii_lower(s.byte(i+1)))
+        }
+        if start && !result.is_empty() && !pascal { result.push("_") }
+        if result.is_empty() && c >= 48 && c <= 57 { result.push(if pascal { "N" } else { "n_" }) }
+        let letter = if pascal && start { std.text.ascii_upper(c) } else { std.text.ascii_lower(c) }
+        if letter < 128 { result.push_byte(letter) }
+        start = false
+    }
+    if result.is_empty() { return if pascal { "Value" } else { "value" } }
+    move result
+}
+
+priv struct Symbols { assigned: Map<str, bool> = Map.new<str, bool>() }
+
+priv fn Symbols.take(mut s: Symbols, preferred: str, coordinate: str, role: str) -> str {
+    let candidate = preferred.clone()
+    if reserved(candidate) || s.assigned.contains(candidate) {
+        let key = "$coordinate/$role"
+        let digest = std.enc.hex_32(std.hash.blake3(std.bytes.of_str(key)))
+        let width = 8u64
+        while width <= 64 {
+            let .Some(suffix) = digest.get_view(0,width) else { break }
+            candidate = "${preferred}_$suffix"
+            if !s.assigned.contains(candidate) { break }
+            width += 4
+        }
+        // Even colliding full digests leave an injective fallback.
+        if s.assigned.contains(candidate) {
+            let exact = std.enc.hex_str(std.bytes.of_str(key))
+            candidate = "${preferred}__gql_$exact"
+            while s.assigned.contains(candidate) { candidate.push("_") }
+        }
+    }
+    s.assigned.insert(candidate.clone(),true)
+    move candidate
+}
+
+priv fn scalar_type(t: Target, wire: str, incoming: bool) -> str {
+    if builtin(wire) is .Some(name) { return name.clone() }
+    if t.scalars.get_view(wire) is .Some(.Typed { input, output, .. }) {
+        return if incoming { input.clone() } else { output.clone() }
+    }
+    "std.json.Value"
+}
+
+priv fn name_direction(t: Target, mut symbols: Symbols, wire: str, shape: Shape,
+                       incoming: bool, mut side: Direction) {
+    let base = spelling(wire, false)
+    let role = if incoming { "input" } else { "output" }
+    if shape == .Scalar {
+        side.name = scalar_type(t, wire, incoming)
+    } else {
+        let preferred = spelling(wire,true)
+        if shape == .Enum && incoming { preferred.push("Input") }
+        side.name = symbols.take(preferred,wire,role)
+    }
+    if incoming {
+        side.adapter = symbols.take("encode_$base",wire,"encode")
+        side.helper = symbols.take("write_$base",wire,"write")
+    } else {
+        side.adapter = symbols.take("decode_$base",wire,"decode")
+        side.helper = symbols.take("read_$base",wire,"read")
+    }
+}
+
+priv fn name_members(mut d: Definition) {
+    let symbols = Symbols {}
+    if d.shape == .Enum { symbols.assigned.insert("Unknown",true) }
+    let variant = d.shape != .Record
+    let role = if variant { "variant" } else { "member" }
+    for i in 0..d.members.len() {
+        let key = d.members[i].wire
+        let name = symbols.take(spelling(key,variant),"${d.wire}.$key",role)
+        d.members[i].name = move name
+    }
+}
+
+fn allocate(t: Target, mut plan: Plan) {
+    let symbols = Symbols {}
+    for helper in ["ConversionError","Option","Result","Vec","Box","Map","Input","Defaulted",
+                   "Set","StringBuilder","Reader","PathSegment","GraphqlClient"] {
+        symbols.assigned.insert(helper.clone(),true)
+    }
+    plan.types.sort_by { a, b => a.wire.cmp(b.wire) }
+    for i in 0..plan.types.len() {
+        plan.ids.insert(plan.types[i].wire.clone(),i)
+        name_members(mut plan.types[i])
+    }
+    for priority in [true,false] {
+        for i in 0..plan.types.len() {
+            let wire = plan.types[i].wire.clone()
+            let shape = plan.types[i].shape
+            if plan.types[i].input.used && plan.types[i].input.operation == priority {
+                name_direction(t,mut symbols,wire,shape,true,mut plan.types[i].input)
+            }
+            if plan.types[i].output.used && plan.types[i].output.operation == priority {
+                name_direction(t,mut symbols,wire,shape,false,mut plan.types[i].output)
+            }
+        }
+    }
+}

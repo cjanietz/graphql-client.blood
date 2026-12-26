@@ -1,0 +1,95 @@
+namespace graphql_client_codegen
+
+// A recursive callback through a generic list or member helper cannot be
+// linked by Blood 0.0.20. Emit direct calls for composite values, and
+// specialize list loops at the field whose type supplies all the wrappers.
+priv fn emit_value(plan: Plan, m: Member, term: str, indent: str, i: u64, mut b: Buffer)
+    fails { OutputLimit } {
+    let sink = if i == 0 { "graphql_client.put_member(mut object, ${quote(m.wire)}, " }
+               else { "items${i-1}.push(" }
+    let path = if i == 0 { "path.concat(${quote(".${m.wire}")})" } else { "p$i" }
+    if i == m.items.len() {
+        let arg = if m.boxed { "$term.view()" } else { term.clone() }
+        let call = plan.find(m.named_type).input.helper
+        b.put("$indent$sink$call($arg, $path, depth - ${i+1})?)\n")?
+        return
+    }
+    let next = i+1
+    if i == 0 { b.put("${indent}let p0 = $path\n")? }
+    b.put("${indent}if depth <= $next { fail ConversionError { scalar: \"List\", path: p$i.clone() } }\n")?
+    b.put("${indent}let items$i = std.buf.new<std.json.Value>()\n")?
+    b.put("${indent}for i$i in 0..$term.len() {\n")?
+    b.put("$indent    let p$next = \"$$p$i[$$i$i]\"\n")?
+    if m.items[i] {
+        b.put("$indent    if $term[i$i] is .Some(v$i) {\n")?
+        emit_value(plan,m,"v$i","$indent        ",next,mut b)?
+        b.put("$indent    } else { items$i.push(.Null) }\n")?
+    } else {
+        emit_value(plan,m,"$term[i$i]","$indent    ",next,mut b)?
+    }
+    b.put("$indent}\n$indent$sink.List { items: move items$i })\n")?
+}
+
+priv fn put_field(plan: Plan, m: Member, mut b: Buffer) fails { OutputLimit } {
+    let key = quote(m.wire)
+    let prop = "value.${m.name}"
+    let child = plan.find(m.named_type)
+    if m.required {
+        // Keep list temporaries local even for adjacent required lists.
+        if !m.items.is_empty() { b.put("    {\n")? }
+        let indent = if m.items.is_empty() { "    " } else { "        " }
+        emit_value(plan,m,prop,indent,0,mut b)?
+        if !m.items.is_empty() { b.put("    }\n")? }
+    } else if m.items.is_empty() && (child.shape == .Scalar || child.shape == .Enum) {
+        let action = if m.nullable { "put_input" } else { "put_defaulted" }
+        let path = "path.concat(${quote(".${m.wire}")})"
+        b.put("    graphql_client.$action(mut object, $key, $prop) { item =>\n")?
+        b.put("        ${child.input.helper}(item, $path, depth - 1)?\n    }?\n")?
+    } else {
+        b.put("    match $prop {\n        .Omit => (),\n")?
+        if m.nullable { b.put("        .Null => graphql_client.put_member(mut object, $key, .Null),\n")? }
+        b.put("        .Value(item) => {\n")?
+        emit_value(plan,m,"item","            ",0,mut b)?
+        b.put("        }\n    }\n")?
+    }
+}
+
+priv fn emit_object(plan: Plan, d: Definition, mut b: Buffer) fails { OutputLimit } {
+    start_write(d,mut b)?
+    b.put("    if depth == 0 { ${conversion_error(d.wire)} }\n    let object = std.json.object()\n")?
+    if d.shape == .Choice {
+        b.put("    match value {\n")?
+        for i in 0..d.members.len() {
+            let m = d.members[i]
+            b.put("        .${m.name}(payload) => {\n")?
+            emit_value(plan,m,"payload","            ",0,mut b)?
+            let comma = if i+1 < d.members.len() { "," } else { "" }
+            b.put("        }$comma\n")?
+        }
+        b.put("    }\n")?
+    } else {
+        for m in d.members { put_field(plan,m,mut b)? }
+    }
+    b.put("    object.finish()\n}\n")?
+}
+
+fn emit_codec(plan: Plan, d: Definition, mut b: Buffer) fails { OutputLimit } {
+    if d.shape != .Enum { emit_object(plan,d,mut b)?; return }
+    if d.input.used {
+        start_write(d,mut b)?
+        b.put("    let text = match value {\n")?
+        for i in 0..d.members.len() {
+            let m = d.members[i]
+            let comma = if i+1 < d.members.len() { "," } else { "" }
+            b.put("        .${m.name} => ${quote(m.wire)}$comma\n")?
+        }
+        b.put("    }\n    .Str { value: move text }\n}\n")?
+    }
+    if d.output.used {
+        start_read(d,mut b)?
+        b.put("    let .Some(text) = data.as_str() else { ${conversion_error(d.wire)} }\n")?
+        b.put("    match text {\n")?
+        for m in d.members { b.put("        ${quote(m.wire)} => .${m.name},\n")? }
+        b.put("        _ => .Unknown(text.clone())\n    }\n}\n")?
+    }
+}

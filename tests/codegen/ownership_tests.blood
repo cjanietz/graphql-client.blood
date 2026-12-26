@@ -1,0 +1,25 @@
+namespace codegen_checks
+
+priv fn observation(ok: bool) -> Result<graphql_client_codegen.Generation, graphql_client_codegen.Report> {
+    let source = graphql_client_codegen.Source {
+        name: "editor/unsaved.graphqls", text: if ok { "type Query { id: ID! }" } else { "type Query {" }
+    }
+    let inputs = graphql_client_codegen.Sources { schema: .Sdl([move source]) }
+    let target = graphql_client_codegen.Target { name: "shop", ns: "app.shop", mode: .Dsl }
+    graphql_client_codegen.generate(target, inputs)
+}
+
+test "owned codegen values" {
+    assert observation(true) is .Ok(output) && output.files.len() == 1
+        && output.files[0].path == "scalars.blood" && output.files[0].text.contains("namespace app.shop\n")
+    assert observation(false) is .Err(r) && r.issues[0].primary.source == "editor/unsaved.graphqls"
+}
+
+test "owned codegen callback" {
+    let target = graphql_client_codegen.Target { name: "editor", ns: "sample", mode: .Dsl }
+    target.scalars.insert("Date",.Opaque)
+    let s = graphql_client_codegen.Sources { schema: .Sdl([.{ name: "api",
+        text: "scalar Date type Query { time(at: Date = \"today\"): Date }" }]) }
+    assert graphql_client_codegen.generate(target,s).is_err()
+    assert graphql_client_codegen.generate_with(target,s,|k,v| { k == "Date" && v.value == "today" }).is_ok()
+}

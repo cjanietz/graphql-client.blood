@@ -1,0 +1,70 @@
+namespace graphql_client_codegen
+
+fn plan_for(t: Target, sources: Sources) -> Result<Plan,Report> {
+    let log = Log { name: t.name.clone(), limit: t.limits.issues }
+    try {
+        let a = analyze(t,sources,false,reject_literal,mut log)?
+        .Ok(reachable(t,sources,a,mut log)?)
+    } catch { Stop {} => .Err(log.finish()) }
+}
+
+fn sample_inputs(mode: Mode) -> Sources {
+    let s = Sources { schema: .Sdl(codegen_sdl()) }
+    if mode != .Dsl { s.documents = codegen_docs() }
+    move s
+}
+
+test "codegen plan includes optional and recursive definitions in the right direction" {
+    let t = target_for(.Operations)
+    t.scalars = Map.new<str, Scalar>()
+    t.scalars.insert("DateTime", .Opaque)
+    t.scalars.insert("Metadata", .Opaque)
+    let .Ok(plan) = plan_for(t,sample_inputs(t.mode)) else { assert false; return }
+    assert plan.ids.len() == plan.types.len() && !plan.ids.contains("Unused") && !plan.ids.contains("PATCH")
+    assert plan.find("Patch").input.operation && plan.find("Filter").members.len() == 3
+    assert plan.find("Details").input.used && plan.find("Priority").input.used && !plan.find("Priority").output.used
+    assert plan.find("Metadata").output.used && plan.find("State").input.used && plan.find("State").output.used
+    assert plan.find("Rows").members[0].items == [false, true]
+    assert plan.find("Lookup").shape == .Choice
+}
+
+test "codegen plan includes schema-wide definitions once and checks custom scalar use" {
+    for mode in [Mode.Dsl, Mode.Both] {
+        let t = target_for(mode)
+        let s = sample_inputs(mode)
+        let .Ok(plan) = plan_for(t,s) else { assert false; return }
+        assert plan.types.len() == plan.ids.len() && plan.find("PATCH").input.used
+        assert plan.find("Unused").input.used && plan.find("Unused").output.used
+        assert plan.find("Patch").input.operation == (mode == .Both)
+        assert !plan.find("PATCH").input.operation && plan.find("Priority").output.used
+        t.scalars = Map.new<str, Scalar>()
+        t.scalars.insert("DateTime", .Opaque)
+        t.scalars.insert("Metadata", .Opaque)
+        assert plan_for(t,s) is .Err(e) && e.issues[0].code == "MISSING_SCALAR"
+            && e.issues[0].message.contains("Unused") && !e.issues[0].primary.source.is_empty()
+    }
+    let s = buffers("schema { query: Shop } directive @tag(v: Int!) on FIELD type Shop { name: String }", "")
+    assert plan_for(target_for(.Dsl),s) is .Ok(plan) && plan.find("Int").input.used && plan.find("String").output.used
+}
+
+test "codegen plan custom scalar diagnostic carries both use and declaration" {
+    let t = Target { name: "shop", ns: "sample", mode: .Operations }
+    let s = buffers("scalar DateTime type Query { day: DateTime }", "query Now { day }")
+    let .Err(report) = plan_for(t,s) else { assert false; return }
+    let d = report.issues[0]
+    assert d.primary.source == "ops.graphql" && d.related[0].source == "api.graphqls" && d.coordinate == "Query.day"
+    assert d.primary.line == 1 && d.primary.column == 13
+}
+
+test "codegen plan large recursive component stays finite" {
+    let schema = "type Query { id: ID! }\n"
+    for i in 0..1024 {
+        let next = (i+1) % 1024
+        schema.push("input Node$i { next: Node$next children: [Node$i!] }\n")
+    }
+    let .Ok(g) = generate(target_for(.Dsl),buffers(schema,"")) else { assert false; return }
+    assert g.files.len() == 3 && g.files[1].path == "inputs.blood"
+    let text = g.files[1].text
+    assert text.count("pub struct Node") == 1024 && text.count("Input<Box<Node") == 1024
+    assert text.count("Input<Vec<Node") == 1024
+}

@@ -1,0 +1,71 @@
+namespace graphql_client_codegen
+
+// The public entry points set the initial path. Helpers keep the path through
+// nested objects and list elements without linking any generation machinery.
+fn start_write(d: Definition, mut b: Buffer) fails { OutputLimit } {
+    let a = d.input
+    let row = "-> std.json.Value fails { ConversionError, graphql_client.Error }"
+    b.put("\npub fn ${a.adapter}(value: ${a.name}) $row {\n")?
+    b.put("    ${a.helper}(value, ${quote(d.wire)}, 64)?\n}\n")?
+    b.put("\nfn ${a.helper}(value: ${a.name}, path: str, depth: u64) $row {\n")?
+}
+
+fn start_read(d: Definition, mut b: Buffer) fails { OutputLimit } {
+    let a = d.output
+    let row = "-> ${a.name} fails { ConversionError }"
+    b.put("\npub fn ${a.adapter}(data: std.json.Value) $row {\n")?
+    b.put("    ${a.helper}(data, ${quote(d.wire)})?\n}\n")?
+    b.put("\nfn ${a.helper}(data: std.json.Value, path: str) $row {\n")?
+}
+
+fn conversion_error(name: str) -> str {
+    "fail ConversionError { scalar: ${quote(name)}, path: path.clone() }"
+}
+
+priv fn encode_expression(t: Target, name: str) -> str {
+    let error = conversion_error(name)
+    match name {
+        "ID" | "String" => ".Str { value: value.clone() }",
+        "Boolean" => ".Bool { value: value }",
+        "Int" => "std.json.Value.from_i64(value.to_i64())",
+        "Float" => "if !std.f64.is_finite(value) { $error }\n    std.json.Value.from_f64(value)",
+        _ => {
+            if t.scalars.get_view(name) is .Some(.Typed { encode, .. }) {
+                return "let .Some(result) = $encode(value) else { $error }\n    if result.is_null() { $error }\n    move result"
+            }
+            "if value.is_null() { $error }\n    value.clone()"
+        }
+    }
+}
+
+priv fn decode_expression(t: Target, name: str) -> str {
+    let error = conversion_error(name)
+    let read = match name {
+        "ID" | "String" => "data.as_str()",
+        "Boolean" => "data.as_bool()",
+        "Int" => "data.as_i64()",
+        "Float" => "data.as_f64()",
+        _ => {
+            if t.scalars.get_view(name) is .Some(.Typed { decode, .. }) { "$decode(data)" }
+            else { return "if data.is_null() { $error }\n    data.clone()" }
+        }
+    }
+    let guard = if builtin(name).is_none() { "if data.is_null() { $error }\n    " } else { "" }
+    let last = match name {
+        "Int" => "if n < -2147483648i64 || n > 2147483647i64 { $error }\n    n.to_i32()",
+        "Float" => "if !std.f64.is_finite(n) { $error }\n    n",
+        _ => "n"
+    }
+    "${guard}let .Some(n) = $read else { $error }\n    $last"
+}
+
+fn emit_scalar(t: Target, d: Definition, mut b: Buffer) fails { OutputLimit } {
+    if d.input.used {
+        start_write(d,mut b)?
+        b.put("    ${encode_expression(t,d.wire)}\n}\n")?
+    }
+    if d.output.used {
+        start_read(d,mut b)?
+        b.put("    ${decode_expression(t,d.wire)}\n}\n")?
+    }
+}

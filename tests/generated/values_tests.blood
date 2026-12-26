@@ -1,0 +1,82 @@
+namespace sample
+
+test "generated omission explicit null and exact scalar values" {
+    let minimal = encode_patch(.{ id: "42" })?
+    assert minimal == std.json.Value.parse(EXPECTED_MINIMAL)?
+    let explicit = encode_patch(.{ id: "42", nickname: .Null, notify: .Value(false) })?
+    assert explicit == std.json.Value.parse(EXPECTED_EXPLICIT)?
+    let value = Patch {
+        id: "0042", nickname: .Value(""), notify: .Value(false), count: .Value(0),
+        rate: .Value(1.5), at: .Value(.{ epoch: 42 }), metadata: .Value(std.json.Value.parse("{\"key\":[true,null]}")?),
+        state: .Value(.Unknown_1db7a134), type_197f76dc: .Value("a"), match_63908027: .Value("b"),
+        user_id: .Value("one"), user_id_e78c850f: .Value("two")
+    }
+    let encoded = encode_patch(value)?
+    let expected = std.json.Value.parse(EXPECTED_VALUES)?
+    assert encoded.len() == expected.len()
+    if expected is .Object { keys, .. } {
+        for i in 0..keys.len() { assert encoded.get(keys[i])? == expected.get(keys[i])? }
+    } else { assert false }
+}
+
+test "generated nested lists direct recursion and depth" {
+    assert encode_rows(.{ cells: [[.Some(1),.None],[]] })? == std.json.Value.parse(EXPECTED_ROWS)?
+    let child = Filter { any: .Value([]), details: .Value(.{ priority: .Value(.High) }) }
+    let filter = Filter { next: .Value(Box.new(move child)) }
+    assert encode_filter(filter)? == std.json.Value.parse(EXPECTED_RECURSIVE)?
+    let deep = Filter {}
+    for _ in 0..63 { deep = Filter { next: .Value(Box.new(move deep)) } }
+    let _ = encode_filter(deep)?
+    deep = Filter { next: .Value(Box.new(move deep)) }
+    let rejected = try {
+        let _ = encode_filter(deep)?
+        false
+    } catch { ConversionError { scalar, path } => scalar == "Filter" && path.ends_with(".next"), _ => ? }
+    assert rejected
+}
+
+test "generated exact oneof keys and unknown output cases" {
+    assert encode_lookup(.Id("42"))? == std.json.Value.parse(EXPECTED_LOOKUP)?
+    assert encode_lookup(.Slug("news"))? == std.json.Value.parse("{\"slug\":\"news\"}")?
+    assert encode_state(.Off)? == std.json.Value.Str { value: "OFF" }
+    assert decode_state(.Str { value: "ON" })? is .On
+    assert decode_state(.Str { value: "Unknown" })? is .Unknown_1db7a134
+    assert decode_state(.Str { value: "PAUSED" })? is .Unknown(s) && s == "PAUSED"
+    assert (try decode_state(.Null)).is_err()
+}
+
+test "generated builtins check kinds ranges and finite floats" {
+    assert decode_id(encode_id("0042")?)? == "0042"
+    assert decode_string(encode_string("")?)? == ""
+    assert !decode_boolean(encode_boolean(false)?)?
+    assert decode_float(encode_float(1.25)?)? == 1.25
+    assert decode_int(encode_int(-2147483648i32)?)? == -2147483648i32
+    assert decode_int(encode_int(2147483647i32)?)? == 2147483647i32
+    for bad in ["2147483648","-2147483649","2.5","false","null","\"2\""] {
+        let number = std.json.Value.parse(bad)?
+        assert (try decode_int(number)).is_err()
+    }
+    assert (try decode_id(.Bool { value: true })).is_err()
+    assert (try decode_string(.Null)).is_err()
+    assert (try decode_boolean(.Str { value: "true" })).is_err()
+    assert (try decode_float(.Str { value: "3.14" })).is_err()
+    for bad in [std.f64.NAN,std.f64.INFINITY,-std.f64.INFINITY] {
+        let rejected = try { let _ = encode_float(bad)?; false }
+            catch { ConversionError { scalar, .. } => scalar == "Float", _ => ? }
+        assert rejected
+    }
+}
+
+test "generated custom failures report path and opaque values stay nested" {
+    let value = decode_date_time(encode_date_time(.{ epoch: 42 })?)?
+    assert value.label == "d:42"
+    assert (try decode_date_time(.Str { value: "bad" })) is .Err(d) && d.scalar == "DateTime"
+    let rejected = try {
+        let _ = encode_patch(.{ id: "x", at: .Value(.{ epoch: -1 }) })?
+        false
+    } catch { ConversionError { scalar, path } => scalar == "DateTime" && path == "Patch.at", _ => ? }
+    assert rejected
+    let data = std.json.Value.parse("{\"a\":[1,null,{\"b\":\"c\"}]}")?
+    assert decode_metadata(encode_metadata(data)?)? == data
+    assert (try decode_metadata(.Null)).is_err()
+}

@@ -1,0 +1,3 @@
+mutation Save($patch: Patch!, $rows: Rows) {
+  save(patch: $patch, rows: $rows) { ...Summary }
+}

@@ -1,0 +1,72 @@
+namespace graphql_client_codegen
+
+priv fn example_target() -> str {
+    "{\"name\":\"shop\",\"namespace\":\"app.shop\",\"mode\":\"dsl\",\"schema\":[\"shop.json\"],\"out\":\"gen\"}"
+}
+
+priv fn config_with(body: str) -> str {
+    "{\"version\":1,\"targets\":[$body]}"
+}
+
+priv fn expect_bad(text: str, code: str, at: str) {
+    let .Err(d) = try read_config(text) else { assert false; return }
+    assert d.stage == "config"
+    assert d.code == code
+    assert d.primary.pointer.starts_with(at)
+    if at.starts_with("/targets/") { assert d.target == "shop" }
+}
+
+test "codegen config independent targets" {
+    let admin = "{\"name\":\"admin\",\"namespace\":\"app.admin\",\"mode\":\"both\",\"schema\":[\"*.graphqls\"],\"documents\":[\"**/*.graphql\"],\"out\":\"admin\",\"scalars\":{\"Time\":{\"input\":\"app.Instant\",\"output\":\"app.Display\",\"encode\":\"app.enc\",\"decode\":\"app.dec\"},\"Blob\":{\"opaque\":true}},\"limits\":{\"issues\":0,\"work\":22},\"allowUncheckedLiterals\":[\"Time\"]}"
+    let targets = read_config(config_with("${example_target()},$admin"))?
+    assert targets.len() == 2
+    assert targets[0].target.mode == .Dsl && targets[0].target.scalars.len() == 0
+    let a = targets[1].target
+    assert a.ns == "app.admin" && a.mode == .Both && a.limits.issues == 0 && a.limits.work == 22
+    assert a.scalars.get_view("Time") is .Some(.Typed { input, output, .. }) && input == "app.Instant" && output == "app.Display"
+    assert a.scalars.get_view("Blob") is .Some(.Opaque)
+    assert a.allow_unchecked_literals[0] == "Time"
+}
+
+test "codegen config rejects ambiguity and malformed JSON" {
+    expect_bad("{", "INVALID_JSON", "byte")
+    expect_bad("{}{}", "INVALID_JSON", "byte")
+    expect_bad("{\"version\":1,\"versi\\u006fn\":2}", "DUPLICATE_KEY", "byte")
+    expect_bad("{\"version\":2}", "VERSION", "/version")
+    expect_bad("{\"version\":\"1\"}", "VERSION", "/version")
+    expect_bad(config_with(""), "TARGETS", "/targets")
+    expect_bad(config_with("${example_target()},${example_target()}"), "DUPLICATE_TARGET", "/targets/1/name")
+    let nested = "0"
+    for _ in 0..34 { nested = "[$nested]" }
+    expect_bad(nested, "JSON_LIMIT", "byte")
+}
+
+priv fn with_key(extra: str) -> str {
+    config_with(example_target().replace("}", ",$extra}"))
+}
+
+test "codegen config invalid target options" {
+    let t = example_target()
+    for ns in ["app..shop", "x.", ".x", "fn", "self", "app.loop", "3app", "a,b", "a b", "a()", "app.struct"] {
+        expect_bad(config_with(t.replace("app.shop", ns)), "SYMBOL", "/targets/0/namespace")
+    }
+    expect_bad(config_with(t.replace("dsl", "shared")), "MODE", "/targets/0/mode")
+    expect_bad(config_with(t.replace("dsl", "operations")), "DOCUMENTS", "/targets/0/documents")
+    expect_bad(config_with(t.replace("[\"shop.json\"]", "false")), "LIST", "/targets/0/schema")
+    expect_bad(config_with(t.replace("\"shop.json\"", "\"shop.json\",\"a.sdl\"")), "SCHEMA", "/targets/0/schema")
+    expect_bad(with_key("\"document\":[]"), "UNKNOWN_KEY", "/targets/0/document")
+    expect_bad(with_key("\"documents\":[\"op\"]"), "DOCUMENTS", "/targets/0/documents")
+    expect_bad(with_key("\"limits\":{\"work\":-2}"), "LIMIT", "/targets/0/limits/work")
+    expect_bad(with_key("\"snapshotMode\":\"lossy\""), "SNAPSHOT_MODE", "/targets/0/snapshotMode")
+    expect_bad(with_key("\"allowUncheckedLiterals\":[\"A\",\"A\"]"), "ALLOWLIST", "/targets/0/allowUncheckedLiterals/1")
+}
+
+test "codegen config validates scalar references without running them" {
+    let prefix = "\"scalars\":{\"Time\":"
+    let path = "/targets/0/scalars/Time"
+    expect_bad(with_key("$prefix{\"opaque\":false}}"), "OPAQUE", "$path/opaque")
+    expect_bad(with_key("$prefix{\"opaque\":true,\"input\":\"str\"}}"), "UNKNOWN_KEY", "$path/input")
+    expect_bad(with_key("$prefix{\"input\":\"str\"}}"), "STRING", "$path/output")
+    let mapping = "{\"input\":\"str\",\"output\":\"str\",\"encode\":\"app.f()\",\"decode\":\"g\"}"
+    expect_bad(with_key("$prefix$mapping}"), "SYMBOL", "$path/encode")
+}

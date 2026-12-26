@@ -1,0 +1,91 @@
+namespace graphql_client_codegen
+
+priv fn literal_snapshot() -> Schema {
+    .Snapshot(.{ name: "date.json", text: "{\"__schema\":{\"queryType\":{\"name\":\"Query\"},\"mutationType\":null,\"subscriptionType\":null,\"directives\":[],\"types\":[{\"kind\":\"SCALAR\",\"name\":\"DateTime\"},{\"kind\":\"OBJECT\",\"name\":\"Query\",\"interfaces\":[],\"fields\":[{\"name\":\"day\",\"type\":{\"kind\":\"SCALAR\",\"name\":\"String\"},\"isDeprecated\":false,\"args\":[{\"name\":\"at\",\"type\":{\"kind\":\"SCALAR\",\"name\":\"DateTime\"},\"isDeprecated\":false,\"defaultValue\":\"\\\"today\\\"\"}]}]}]}}" })
+}
+
+priv fn checked(t: Target, s: Sources, expected: str) -> Result<Report, Report> {
+    let log = Log { name: t.name.clone(), limit: t.limits.issues }
+    try {
+        let _ = analyze(t, s, true, |name, value| {
+            name == "DateTime" && value.kind == .StringValue && value.value == expected
+        }, mut log)?
+        .Ok(log.finish())
+    } catch { Stop {} => .Err(log.finish()) }
+}
+
+test "codegen policy strict schema defaults and synchronous callbacks" {
+    let t = target_for(.Operations)
+    let query = "query Today { day(at: \"today\") }"
+    let s = buffers("scalar DateTime type Query { day(at: DateTime = \"today\"): String }", query)
+    for saved in [false, true] {
+        if saved { s.schema = literal_snapshot() }
+        let d = rejected(t,s,"INVALID_CUSTOM_SCALAR")
+        if saved {
+            assert d.primary.source == "date.json" && d.primary.pointer.ends_with("/defaultValue")
+        } else { assert d.primary.source == "api.graphqls" && d.primary.line == 1 }
+        assert checked(t,s,"today").is_ok() && checked(t,s,"tomorrow").is_err()
+        t.allow_unchecked_literals = ["DateTime"]
+        assert checked(t,s,"today") is .Err(e) && e.issues[0].code == "LITERAL_POLICY"
+        assert examine(t,s) is .Ok((_,report)) && report.issues.len() == 2
+        t.allow_unchecked_literals = []
+    }
+    let no_default = buffers("scalar DateTime type Query { day(at: DateTime): String }", query)
+    assert checked(t,no_default,"tomorrow") is .Err(e) && e.issues[0].code == "INVALID_SCALAR_LITERAL"
+    let _ = rejected(t,no_default,"INVALID_SCALAR_LITERAL")
+}
+
+test "codegen policy permission for one scalar preserves other failures" {
+    let t = target_for(.Operations)
+    t.allow_unchecked_literals = ["DateTime"]
+    let s = buffers("scalar DateTime scalar Slug type Query { read(a: DateTime, b: Slug): String }",
+                    "query A { read(a: \"today\", b: \"bad\") }")
+    let .Err(report) = examine(t,s) else { assert false; return }
+    assert report.issues.len() == 2
+    assert report.issues[0].severity == .Warning && report.issues[0].message.contains("DateTime")
+    assert report.issues[1].severity == .Error && report.issues[1].message.contains("Slug")
+    t.limits.issues = 1
+    assert examine(t,s) is .Err(r) && r.truncated && r.issues[0].severity == .Error
+    t.limits.issues = 0
+    assert examine(t,s) is .Err(r) && r.truncated && r.issues.is_empty()
+}
+
+test "codegen limits inclusive target bytes source count and operation count" {
+    let t = target_for(.Operations)
+    let schema = "type Query { id: ID }"
+    let query = "query A { id } query B { id }"
+    let s = buffers(schema,query)
+    t.limits.source_bytes = schema.len() + query.len()
+    t.limits.sources = 2
+    t.limits.operations = 2
+    assert examine(t,s).is_ok()
+    t.limits.source_bytes -= 1
+    assert rejected(t,s,"SOURCE_BYTES").primary.source == "ops.graphql"
+    t.limits.source_bytes += 1
+    t.limits.sources = 1
+    let _ = rejected(t,s,"SOURCE_COUNT")
+    t.limits.sources = 2
+    t.limits.operations = 1
+    assert rejected(t,s,"OPERATION_COUNT").primary.column > 1
+    t.limits.operations = 2
+    t.limits.work = 1
+    assert rejected(t,s,"PARSE_LIMIT").primary.line == 1
+}
+
+test "codegen limits analysis cannot multiply a target allowance" {
+    assert allowance(16, 3, 0) == 6 && allowance(16, 3, 1) == 5 && allowance(16, 3, 2) == 5
+    assert allowance(1, 3, 0) == 1 && allowance(1, 3, 1) == 0
+    let t = target_for(.Operations)
+    let heavy = "query Big {"
+    for i in 0..50 { heavy.push(" f$i: id") }
+    heavy.push(" }")
+    let all = heavy.clone()
+    for i in 0..50 { all.push(" query S$i { id }") }
+    let schema = "type Query { id: ID }"
+    t.limits.work = 5000
+    assert examine(t,buffers(schema,heavy)).is_ok()
+    let err = rejected(t,buffers(schema,all),"ANALYSIS_LIMIT")
+    assert err.stage == "analyze Big" && err.primary.source == "ops.graphql"
+    t.limits.work = 1000000
+    assert examine(t,buffers(schema,all)).is_ok()
+}

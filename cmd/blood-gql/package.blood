@@ -1,7 +1,8 @@
 Package {
     name: "blood_gql"
     version: "0.1.0"
-    caps: []
+    entry: "blood_gql.main"
+    caps: [.Env, .Fs, .Stdio]
     deps: [
         Dep { name: "graphql_client_codegen", caps: [] }
     ]

@@ -1,0 +1,261 @@
+namespace graphql_client_codegen
+
+fn is_name(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 95 || (65 <= c && c <= 90) || (97 <= c && c <= 122) { continue }
+        if i == 0 || c < 48 || c > 57 { return false }
+    }
+    true
+}
+
+fn reserved(s: str) -> bool {
+    match s {
+        "_" | "namespace" | "type" | "struct" | "enum" | "trait" | "impl" | "for" | "in"
+        | "if" | "else" | "match" | "while" | "loop" | "break" | "continue" | "let" | "mut"
+        | "return" | "move" | "fn" | "pub" | "priv" | "test" | "true" | "false"
+        | "as" | "is" | "try" | "catch" | "fail" | "fails" | "needs" | "provide"
+        | "service" | "layer" | "view" | "from" | "linear" | "shareable" | "extern"
+        | "const" | "defer" | "errdefer" | "assert" | "requires" | "ensures" | "Self" | "self" => true,
+        _ => false
+    }
+}
+
+fn symbol(path: str) -> bool {
+    if path.is_empty() || path.len() > 1024 { return false }
+    for part in path.split(".") {
+        if !is_name(part) || reserved(part) { return false }
+    }
+    true
+}
+
+priv fn invalid(target: str, pointer: str, code: str, message: str) -> Diagnostic {
+    .{ target: target.clone(), stage: "config", code: code.clone(), message: message.clone(),
+       primary: .{ pointer: pointer.clone() } }
+}
+
+priv fn malformed(at: u64, code: str) -> Diagnostic {
+    invalid("", "byte $at", code, "Expected bounded JSON with unique keys")
+}
+
+// Compare decoded keys before a lookup can hide a duplicate. This check also
+// protects the inventory reader, which uses the same bounded JSON entry point.
+priv fn preflight(mut p: std.json.Pull, depth: u64, mut left: u64)
+    fails { Diagnostic, std.json.Bad } {
+    if depth > 32 || left == 0 { fail malformed(p.offset(), "JSON_LIMIT") }
+    left -= 1
+    match p.peek_kind()? {
+        .Object => {
+            p.enter_object()?
+            let seen = Map.new<str, bool>()
+            while true {
+                let .Some(raw) = p.next_field_key()? else { break }
+                let key = std.json.key_str(raw)?
+                if seen.contains(key) { fail malformed(p.offset(), "DUPLICATE_KEY") }
+                seen.insert(move key, true)
+                preflight(mut p, depth + 1, mut left)?
+            }
+        },
+        .Array => {
+            p.enter_array()?
+            while p.next_elem_kind()?.is_some() { preflight(mut p, depth + 1, mut left)? }
+        },
+        _ => p.skip_value()?
+    }
+}
+
+pub fn metadata_json(text: str) -> std.json.Value fails { Diagnostic } {
+    if text.len() > 1048576 { fail malformed(1048576, "JSON_LIMIT") }
+    let bytes = std.bytes.of_str(text)
+    try {
+        let p = std.json.Pull.with_surrogates(bytes, .Reject)
+        if p.next_doc()?.is_none() { fail malformed(0, "INVALID_JSON") }
+        let left = 65536u64
+        preflight(mut p, 0, mut left)?
+        if !p.at_end() { fail malformed(p.offset(), "INVALID_JSON") }
+        std.json.Value.parse(text)?
+    } catch {
+        std.json.Bad { at, .. } => fail malformed(at, "INVALID_JSON"),
+        _ => ?
+    }
+}
+
+priv fn keys_allowed(obj: std.json.Value, allowed: Vec<str>, target: str, path: str) fails { Diagnostic } {
+    let .Object { keys, .. } = obj else { fail invalid(target, path, "OBJECT", "Expected an object") }
+    for i in 0..keys.len() {
+        let k = keys[i]
+        if !allowed.contains(k) {
+            fail invalid(target, "$path/$k", "UNKNOWN_KEY", "Unknown configuration key")
+        }
+    }
+}
+
+priv fn required_text(obj: std.json.Value, key: str, target: str, path: str) -> str fails { Diagnostic } {
+    if obj.get_view(key) is .Some(v) && v.as_str() is .Some(s) && !s.trim().is_empty() {
+        return s.clone()
+    }
+    fail invalid(target, "$path/$key", "STRING", "Expected a nonempty string")
+}
+
+priv fn strings(obj: std.json.Value, key: str, target: str, path: str) -> Vec<str> fails { Diagnostic } {
+    let .Some(v) = obj.get_view(key) else { return [] }
+    let .List { items } = v else { fail invalid(target, "$path/$key", "LIST", "Expected a list") }
+    let result: Vec<str> = []
+    for i in 0..items.len() {
+        let .Some(s) = items.get(i).as_str() else {
+            fail invalid(target, "$path/$key/$i", "STRING", "Expected a path or name")
+        }
+        if s.trim().is_empty() { fail invalid(target, "$path/$key/$i", "EMPTY", "Empty path or name") }
+        result.push(move s)
+    }
+    result
+}
+
+priv fn read_limits(obj: std.json.Value, name: str, path: str) -> Limits fails { Diagnostic } {
+    let .Some(v) = obj.get_view("limits") else { return .{} }
+    keys_allowed(v, ["sources","sourceBytes","operations","work","issues","outputBytes"],name,path)?
+    let limits = Limits {}
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let k = keys[i]
+            let .Some(n) = values.get(i).as_u64() else {
+                fail invalid(name, "$path/$k", "LIMIT", "Expected a nonnegative integer")
+            }
+            match k {
+                "sources" => limits.sources = n,
+                "sourceBytes" => limits.source_bytes = n,
+                "operations" => limits.operations = n,
+                "work" => limits.work = n,
+                "issues" => limits.issues = n,
+                _ => limits.output_bytes = n
+            }
+        }
+    }
+    limits
+}
+
+priv fn read_scalars(obj: std.json.Value, name: str, path: str) -> Map<str, Scalar> fails { Diagnostic } {
+    let result = Map.new<str, Scalar>()
+    let .Some(m) = obj.get_view("scalars") else { return result }
+    let .Object { keys, values } = m else { fail invalid(name, path, "OBJECT", "Expected scalar mappings") }
+    for i in 0..keys.len() {
+        let scalar = keys[i]
+        let v = values.get(i)
+        let at = "$path/$scalar"
+        if v.get_view("opaque").is_some() {
+            keys_allowed(v, ["opaque"], name, at)?
+            if v.get_view("opaque") is .Some(flag) && flag.as_bool() is .Some(true) {
+                result.insert(scalar.clone(), .Opaque)
+                continue
+            }
+            fail invalid(name, "$at/opaque", "OPAQUE", "An opaque mapping requires true")
+        }
+        keys_allowed(v, ["input","output","encode","decode"], name, at)?
+        result.insert(scalar.clone(), .Typed {
+            input: required_text(v, "input", name, at)?, output: required_text(v, "output", name, at)?,
+            encode: required_text(v, "encode", name, at)?, decode: required_text(v, "decode", name, at)?
+        })
+    }
+    result
+}
+
+priv fn check_symbol(s: str, name: str, path: str) fails { Diagnostic } {
+    if !symbol(s) { fail invalid(name, path, "SYMBOL", "Expected a dotted Blood identifier") }
+}
+
+// Keep the in-memory constructor and the JSON entry point equally strict.
+fn check_target(t: Target, path: str) fails { Diagnostic } {
+    let name = t.name
+    if name.is_empty() || name.len() > 255 || name.starts_with("-") || !is_name("t${name.replace("-", "_")}") {
+        fail invalid(name, "$path/name", "TARGET_NAME", "Use letters, digits, underscores or internal hyphens")
+    }
+    check_symbol(t.ns, name, "$path/namespace")?
+    for k in t.scalars.keys_view() {
+        let at = "$path/scalars/$k"
+        if !is_name(k) { fail invalid(name, at, "SCALAR_NAME", "Expected a GraphQL name") }
+        if t.scalars.get_view(k) is .Some(.Typed { input, output, encode, decode }) {
+            check_symbol(input, name, "$at/input")?
+            check_symbol(output, name, "$at/output")?
+            check_symbol(encode, name, "$at/encode")?
+            check_symbol(decode, name, "$at/decode")?
+        }
+    }
+    let seen = Map.new<str, bool>()
+    for i in 0..t.allow_unchecked_literals.len() {
+        let k = t.allow_unchecked_literals[i]
+        if !is_name(k) || seen.contains(k) {
+            fail invalid(name, "$path/allowUncheckedLiterals/$i", "ALLOWLIST", "Expected a unique scalar name")
+        }
+        seen.insert(k.clone(), true)
+    }
+}
+
+priv fn selection(obj: std.json.Value, path: str) -> Selection fails { Diagnostic } {
+    let name = required_text(obj, "name", "", path)?
+    keys_allowed(obj, ["name","namespace","schema","documents","out","mode","snapshotMode",
+                      "scalars","allowUncheckedLiterals","limits"], name, path)?
+    let mode: Mode = match required_text(obj, "mode", name, path)? {
+        "operations" => .Operations,
+        "dsl" => .Dsl,
+        "both" => .Both,
+        _ => fail invalid(name, "$path/mode", "MODE", "Expected operations, dsl or both")
+    }
+    let compatible = false
+    if obj.get_view("snapshotMode").is_some() {
+        compatible = match required_text(obj, "snapshotMode", name, path)? {
+            "strict" => false,
+            "compatible" => true,
+            _ => fail invalid(name, "$path/snapshotMode", "SNAPSHOT_MODE", "Expected strict or compatible")
+        }
+    }
+    let schema = strings(obj, "schema", name, path)?
+    let documents = strings(obj, "documents", name, path)?
+    if schema.is_empty() { fail invalid(name, "$path/schema", "SCHEMA", "Select SDL files or a snapshot") }
+    let literal_json = ""
+    let has_sdl = false
+    for p in schema {
+        if p.contains("*") { continue }
+        if p.ends_with(".json") {
+            let normalized = std.path.normalize(p)
+            if literal_json != "" && literal_json != normalized {
+                fail invalid(name, "$path/schema", "SCHEMA", "Select just one snapshot")
+            }
+            literal_json = move normalized
+        } else { has_sdl = true }
+    }
+    if has_sdl && literal_json != "" { fail invalid(name, "$path/schema", "SCHEMA", "Cannot mix SDL and JSON") }
+    if (mode == .Dsl) != documents.is_empty() {
+        fail invalid(name, "$path/documents", "DOCUMENTS", "Documents are required only for operations and both")
+    }
+    let target = Target {
+        name: name.clone(), mode: mode, ns: required_text(obj, "namespace", name, path)?,
+        compatible: compatible, scalars: read_scalars(obj, name, "$path/scalars")?,
+        allow_unchecked_literals: strings(obj, "allowUncheckedLiterals", name, path)?,
+        limits: read_limits(obj, name, "$path/limits")?
+    }
+    check_target(target, path)?
+    .{ target: move target, schema: move schema, documents: move documents, out: required_text(obj, "out", name, path)? }
+}
+
+/// Decode one versioned configuration. Paths remain unresolved until command discovery.
+pub fn read_config(text: str) -> Vec<Selection> fails { Diagnostic } {
+    let obj = metadata_json(text)?
+    keys_allowed(obj, ["version","targets"], "", "")?
+    if !(obj.get_view("version") is .Some(v) && v.as_u64() is .Some(1)) {
+        fail invalid("", "/version", "VERSION", "Expected version 1")
+    }
+    if obj.get_view("targets") is .Some(ts) && ts is .List { items } && items.len() > 0 {
+        let result: Vec<Selection> = []
+        let names = Map.new<str, bool>()
+        for i in 0..items.len() {
+            let item = selection(items.get(i), "/targets/$i")?
+            let name = item.target.name
+            if names.contains(name) { fail invalid(name, "/targets/$i/name", "DUPLICATE_TARGET", "Repeated target name") }
+            names.insert(name.clone(), true)
+            result.push(move item)
+        }
+        return result
+    }
+    fail invalid("", "/targets", "TARGETS", "Expected a nonempty array of targets")
+}

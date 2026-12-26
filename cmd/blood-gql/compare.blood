@@ -1,0 +1,103 @@
+namespace blood_gql
+
+@derive(Copy, Eq)
+enum Change { Keep, Missing, Outdated, Surplus, Inventory }
+
+struct Entry {
+    path: str
+    change: Change
+    before: Option<str>
+    after: Option<str> = .None
+}
+
+struct Batch {
+    name: str
+    out: str
+    limit: u64
+    entries: Vec<Entry> = []
+}
+
+fn Batch.dirty(b: Batch) -> bool {
+    for entry in b.entries { if entry.change != .Keep { return true } }
+    false
+}
+
+fn existing(root: str, b: Batch, path: str) -> Option<str> needs { std.sys.Fs } fails { Problem } {
+    let file = std.path.join(std.path.join(root,b.out),path)
+    let .Some(stat) = inspect_path(file,b.name)? else { return .None }
+    if stat.kind != .File { fail problem(b.name,file,"ownership requires a regular file without symlinks") }
+    let cap = if path == inventory_name() { 1048576u64 } else { b.limit }
+    .Some(read_text(file,b.name,cap)?)
+}
+
+priv fn hash_of(text: Option<str>) -> Option<str> {
+    if text is .Some(value) { .Some(digest(value)) } else { .None }
+}
+
+priv fn expected(item: Prepared, path: str) -> Option<view str> {
+    for i in 0..item.files.len() {
+        if item.files[i].path == path { return .Some(item.files[i].text) }
+    }
+    .None
+}
+
+priv fn compare_target(root: str, item: Prepared) -> Batch needs { std.sys.Fs } fails { Problem } {
+    check_directory(root,item.out,item.name)?
+    let b = Batch { name: item.name.clone(), out: item.out.clone(), limit: item.limit }
+    let old = existing(root,b,inventory_name())?
+    let owned = if old is .Some(text) { parse_inventory(text,item.name)? } else { Map.new<str,str>() }
+    for path in graphql_client_codegen.shared_paths() {
+        let desired = expected(item,path)
+        if desired.is_none() && !owned.contains(path) { continue }
+        let current = existing(root,b,path)?
+        let prior = hash_of(current)
+        if current is .Some(actual) {
+            let .Some(hash) = owned.get_view(path) else {
+                fail problem(item.name,path,"ownership conflict with unowned file")
+            }
+            if prior is .Some(got) && (got != hash || !actual.starts_with(graphql_client_codegen.marker())) {
+                fail problem(item.name,path,"ownership conflict with edited generated file")
+            }
+        }
+        if desired is .Some(next) {
+            let action: Change = if current.is_none() { .Missing }
+                else if current is .Some(actual) && actual == next { .Keep }
+                else { .Outdated }
+            let after: Option<str> = if action == .Keep { .None } else { .Some(next.to_owned()) }
+            b.entries.push(.{ path: path.clone(), change: action, before: move prior, after: move after })
+        } else if current.is_some() {
+            b.entries.push(.{ path: path.clone(), change: .Surplus, before: move prior })
+        }
+    }
+    let next = inventory(item)
+    let same = old is .Some(text) && text == next
+    b.entries.push(.{ path: inventory_name(), change: if same { .Keep } else { .Inventory },
+                       before: hash_of(old), after: if same { .None } else { .Some(move next) } })
+    move b
+}
+
+fn compare(root: str, items: Vec<Prepared>) -> Vec<Batch> needs { std.sys.Fs } fails { Problem } {
+    let batches: Vec<Batch> = []
+    for item in items { batches.push(compare_target(root,item)?) }
+    move batches
+}
+
+fn summarize(batches: Vec<Batch>, check: bool) -> u8 needs { std.sys.Stdio } fails { Problem } {
+    let stale = false
+    for b in batches {
+        let result = if !b.dirty() { "current" } else if check { "drift" } else { "generated" }
+        say("${b.name} shared $result ${b.out}")?
+        for e in b.entries {
+            let kind = match e.change {
+                .Keep => continue,
+                .Missing => if check { "missing" } else { "created" },
+                .Outdated => if check { "outdated" } else { "updated" },
+                .Surplus => if check { "surplus" } else { "removed" },
+                .Inventory => "inventory"
+            }
+            stale = true
+            say("  $kind ${b.out}/${e.path}")?
+        }
+    }
+    if stale && check { 1 } else { 0 }
+}

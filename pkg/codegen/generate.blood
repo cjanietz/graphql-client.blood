@@ -1,0 +1,31 @@
+namespace graphql_client_codegen
+
+priv fn produce(t: Target, sources: Sources, supplied: bool, checker: |str, graphql.Node| -> bool)
+    -> Result<Generation, Report> {
+    let log = Log { name: t.name.clone(), limit: t.limits.issues }
+    try {
+        let a = analyze(t,sources,supplied,checker,mut log)?
+        let plan = reachable(t,sources,a,mut log)?
+        allocate(t,mut plan)
+        layout(mut plan)
+        let files = render(t,plan)?
+        .Ok(.{ files: move files, notices: log.finish() })
+    } catch {
+        Stop {} => .Err(log.finish()),
+        OutputLimit {} => {
+            log.issue("render","OUTPUT_BYTES","Generated files exceed limits.outputBytes",.{})
+            .Err(log.finish())
+        }
+    }
+}
+
+/// Generate only shared Blood types and conversions from caller-owned buffers.
+pub fn generate(target: Target, sources: Sources) -> Result<Generation, Report> {
+    produce(target,sources,false,|_, _| { false })
+}
+
+/// The checker is borrowed synchronously for schema and operation literals.
+pub fn generate_with(target: Target, sources: Sources, checker: |str, graphql.Node| -> bool)
+    -> Result<Generation, Report> {
+    produce(target,sources,true,checker)
+}

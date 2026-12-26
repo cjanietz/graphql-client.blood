@@ -37,6 +37,31 @@ Only the HTTP adapter depends on Blood's HTTP package. Blood records transitive 
 
 For an intentional dependency change, review both GraphQL pins in the generator and DSL manifests, regenerate `package.lock` with `blood pkg lock` and update the matching revision and content checks in [the test helpers](tests/checks.py). Review the lockfile diff before sharing the change.
 
+## Shared generation and publication
+
+After `blood pkg fetch` and `blood check`, run individual suites from the workspace.
+
+```sh
+python3 -B tests/codegen.py
+python3 -B tests/cli.py
+python3 -B tests/publication.py
+```
+
+The first suite embeds the [fixtures](tests/fixtures/codegen/README.md) into a
+grant-free generator caller and compiles outputs against a runtime-only Git
+installation. Review changes to wire JSON and public API snapshots separately.
+The [command](cmd/blood-gql/README.md) suite runs executables from disposable
+projects, including the [documented examples](pkg/codegen/README.md).
+The publication suite wires a failure-injecting writer into a temporary copy
+of the entry point, exercises staging and rollback, then rehearses manual recovery.
+The normal command never reads a test switch.
+
+The full verifier also compares every CLI source with its in-memory equivalent
+for SDL and JSON in all three modes. It checks debug and release suite counts,
+forces empty selections and verifies the suite name and mode on failure.
+Keep `graphql_client_codegen` grant-free. Only `blood_gql` receives the three
+command grants, `Env`, `Fs` and `Stdio`. Neither needs FFI.
+
 ## Runtime and typed consumers
 
 After `blood check`, exercise the [runtime](pkg/runtime/README.md) directly. The separate type checks compile a downstream reader, then verify the compiler rejects a mismatched model and explicit null for a defaulted non-null input.

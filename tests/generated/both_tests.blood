@@ -1,0 +1,11 @@
+namespace sample
+
+test "generated mutual links list-broken cycles and schema-only names" {
+    let peer = Peer { back: .Value(Box.new(Link {})) }
+    let link = Link { peer: .Value(Box.new(move peer)) }
+    assert encode_link(link)? == std.json.Value.parse(EXPECTED_MUTUAL)?
+    let parent = Parent { children: .Value([.{ parent: .Value(.{ children: .Value([]) }) }]) }
+    assert encode_parent(parent)? == std.json.Value.parse(EXPECTED_CHILDREN)?
+    let other = Patch_bf5c6c7c { extra: .Value(.Bool { value: true }) }
+    assert other.extra is .Value(x) && x.as_bool() == .Some(true)
+}

@@ -1,0 +1,84 @@
+namespace graphql_client_codegen
+
+fn buffers(schema: str, query: str) -> Sources {
+    let docs: Vec<Source> = []
+    if !query.is_empty() { docs.push(.{ name: "ops.graphql", text: query.clone() }) }
+    .{ schema: .Sdl([.{ name: "api.graphqls", text: schema.clone() }]), documents: move docs }
+}
+
+fn examine(t: Target, s: Sources) -> Result<(Vec<Dependencies>, Report), Report> {
+    let log = Log { name: t.name.clone(), limit: t.limits.issues }
+    try {
+        let a = analyze(t, s, false, reject_literal, mut log)?
+        .Ok((a.operations, log.finish()))
+    } catch { Stop {} => .Err(log.finish()) }
+}
+
+fn rejected(t: Target, s: Sources, code: str) -> Diagnostic {
+    let .Err(report) = examine(t,s) else { assert false; return .{ target: "", code: "", stage: "", message: "" } }
+    for d in report.issues { if d.code == code { return d.clone() } }
+    assert false
+    .{ target: "", code: "", stage: "", message: "" }
+}
+
+test "codegen operations repeated cross-file fragments and branches" {
+    let t = target_for(.Operations)
+    let .Ok((ops, _)) = examine(t, .{ schema: .Sdl(profile_sdl()), documents: profile_docs() }) else {
+        assert false
+        return
+    }
+    assert ops.len() == 2 && ops[1].name == "ProfileWithFragment" && ops[1].fragments == ["UserFields"]
+    assert ops[0].variables.len() == 2 && ops[1].variables.len() == 2
+    assert ops[0].results.len() == 3 && ops[1].results.len() == 3
+    let .Ok((items, _)) = examine(t, .{ schema: .Snapshot(codegen_json()), documents: codegen_docs() }) else {
+        assert false
+        return
+    }
+    assert items.len() == 2 && items[0].fragments == ["Summary"] && items[1].fragments == ["Summary"]
+    assert items[1].variables[0].name == "patch" && items[1].variables[0].signature == "Patch!"
+    assert items[1].variables[0].required && !items[1].variables[1].required
+    let names: Vec<str> = [u.named_type.clone() for u in items[0].results]
+    assert names.contains("Metadata") && names.contains("State") && names.contains("DateTime")
+    assert !names.contains("Priority") && !names.contains("Unused")
+}
+
+test "codegen operations rejects invalid collections" {
+    let t = target_for(.Operations)
+    let root = "type Query { id: ID! }"
+    let _ = rejected(t, buffers(root,"fragment Alone on Query { id }"), "MISSING_OPERATION")
+    let _ = rejected(t, buffers(root,"{ id }"), "ANONYMOUS_OPERATION")
+    let _ = rejected(t, buffers(root,"query A { id } query A { id }"), "DUPLICATE_OPERATION")
+    let _ = rejected(t, buffers(root,"subscription Watch { id }"), "SUBSCRIPTION")
+    let _ = rejected(t, buffers(root,"query A { ...Missing }"), "UNKNOWN_FRAGMENT")
+    let _ = rejected(t, buffers(root,"query A { ...B } fragment B on Query { ...B }"), "FRAGMENT_CYCLE")
+    let _ = rejected(t, buffers(root,"query A { ... @defer { id } }"), "INCREMENTAL_DELIVERY")
+    let _ = rejected(t, buffers(root,"query A { id @stream }"), "INCREMENTAL_DELIVERY")
+    let docs = profile_docs()
+    docs.push(.{ name: "other.graphql", text: "query Other { missing }" })
+    let err = rejected(target_for(.Both), .{ schema: .Snapshot(profile_json()), documents: move docs }, "UNKNOWN_FIELD")
+    assert err.target == "shop" && err.primary.source == "other.graphql" && err.primary.line == 1
+    assert err.coordinate == "Query" && err.related[0].source == "schema.json"
+}
+
+test "codegen operations duplicate sites are stable even at a zero issue allowance" {
+    let t = target_for(.Operations)
+    let s = buffers("type Query { id: ID }", "query Profile { id }")
+    s.documents.push(.{ name: "a.graphql", text: "\nquery Profile { id }" })
+    for _ in 0..2 {
+        s.documents.reverse()
+        let d = rejected(t, s, "DUPLICATE_OPERATION")
+        assert d.primary.source == "ops.graphql" && d.primary.line == 1 && d.primary.column == 7
+        assert d.related.len() == 1 && d.related[0].source == "a.graphql" && d.related[0].line == 2
+    }
+    t.limits.issues = 0
+    assert examine(t,s) is .Err(e) && e.issues.is_empty() && e.truncated
+}
+
+test "codegen operations retains deprecated use and declaration" {
+    let s = buffers("type Query { id: ID @deprecated }", "query Old { id }")
+    let .Ok((_, notices)) = examine(target_for(.Operations), s) else { assert false; return }
+    assert notices.issues.len() == 1
+    let d = notices.issues[0]
+    assert d.severity == .Warning && d.code == "DEPRECATED" && d.coordinate == "Query.id"
+    assert d.primary.source == "ops.graphql" && d.related[0].source == "api.graphqls"
+}

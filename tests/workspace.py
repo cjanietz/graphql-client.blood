@@ -24,6 +24,10 @@ def workspace_files(root):
         sources = sorted(p.name for p in (root / member).iterdir()
                          if re.fullmatch(r"[a-z][a-z0-9_]*\.blood", p.name))
         require("package.blood" in sources, f"Missing manifest for {member}")
+        for name in sources:
+            path = root / member / name
+            require(path.is_file() and path.resolve() == root.resolve() / member / name,
+                    f"Expected a regular workspace file: {member}/{name}")
         files.extend(f"{member}/{name}" for name in sources)
     return files
 
@@ -51,8 +55,30 @@ def check_graphql_pin(lock):
             f"workspace: expected GraphQL revision {GRAPHQL}")
 
 
+def check_permissions(name, info):
+    if name == "blood_gql":
+        require(info.get("entry") == "blood_gql.main", "blood_gql: missing executable entry")
+        require(sorted(info["caps"]) == ["Env", "Fs", "Stdio"] and not info["allow_ffi"],
+                "blood_gql: unexpected grants")
+    elif name != "graphql_client_http":
+        require(not info["caps"] and not info["allow_ffi"], f"{name}: unexpected grants")
+
+
 def check_workspace(dest):
     copy_workspace(dest)
+    # Test the shared Git/workspace allowlist with a disposable member.
+    with TemporaryDirectory() as temp:
+        probe = Path(temp)
+        copy_workspace(probe)
+        member = probe / "pkg/codegen"
+        (member / ".env").write_text("private")
+        (member / "consumer.blood.example").touch()
+        (member / ".blood").mkdir()
+        (member / ".blood/cache.blood").touch()
+        require(workspace_files(probe) == WORKSPACE_FILES, "Unexpected staged sources")
+        (member / "linked.blood").symlink_to(member / ".env")
+        with rejected("Expected a regular workspace file"):
+            workspace_files(probe)
     shutil.copytree(ROOT / ".blood/pkgs", dest / ".blood/pkgs")
     lock = dest / "package.lock"
     check_graphql_pin(lock)
@@ -67,8 +93,16 @@ def check_workspace(dest):
         require(info["source"] == {"kind": "workspace", "path": directory},
                 f"{name}: wrong workspace path")
         require(sorted(info["deps"]) == expected, f"{name}: unexpected dependencies")
-        if name != "graphql_client_http":
-            require(not info["caps"] and not info["allow_ffi"], f"{name}: unexpected grants")
+        check_permissions(name, info)
+
+    command = dest / "cmd/blood-gql/package.blood"
+    original = command.read_text()
+    try:
+        command.write_text(original.replace(".Stdio]", ".Stdio, .Net]"))
+        with rejected("blood_gql: unexpected grants"):
+            check_permissions("blood_gql", blood_json(dest, "pkg", "info", "blood_gql"))
+    finally:
+        command.write_text(original)
 
     # The server's older parser reports the same package version.
     bad = dest / "parser-only.lock"

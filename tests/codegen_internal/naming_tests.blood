@@ -1,0 +1,53 @@
+namespace graphql_client_codegen
+
+priv fn allocated(mode: Mode) -> Plan {
+    let t = target_for(mode)
+    let .Ok(plan) = plan_for(t,sample_inputs(mode)) else { assert false; return .{} }
+    allocate(t,mut plan)
+    move plan
+}
+
+test "codegen naming preserves operation symbols and wire keys" {
+    let ops = allocated(.Operations)
+    let both = allocated(.Both)
+    for d in ops.types {
+        let other = both.find(d.wire)
+        if d.input.used {
+            assert d.input.name == other.input.name && d.input.adapter == other.input.adapter
+        }
+        if d.output.used {
+            assert d.output.name == other.output.name && d.output.adapter == other.output.adapter
+        }
+    }
+    assert both.find("Patch").input.name == "Patch" && both.find("PATCH").input.name != "Patch"
+    assert both.find("PATCH").input.adapter != "encode_patch"
+    assert both.find("State").input.name == "StateInput" && both.find("State").output.name == "State"
+    let patch = both.find("Patch")
+    let names = Map.new<str,str>()
+    for i in 0..patch.members.len() {
+        let m = patch.members[i]
+        names.insert(m.wire.clone(),m.name.clone())
+    }
+    assert names.get_view("type") is .Some(k) && k.starts_with("type_")
+    assert names.get_view("match") is .Some(k) && k.starts_with("match_")
+    assert names.get_view("userID") is .Some(k) && k == "user_id"
+    assert names.get_view("user_id") is .Some(k) && k.starts_with("user_id_")
+    assert both.find("State").members[2].wire == "Unknown" && both.find("State").members[2].name != "Unknown"
+}
+
+test "codegen naming reserves helper families and case-folded file paths" {
+    let t = target_for(.Dsl)
+    let s = buffers("type Query { id: ID } input ConversionError { _: String } input Vec { _9: ID! }", "")
+    let .Ok(plan) = plan_for(t,s) else { assert false; return }
+    allocate(t,mut plan)
+    assert plan.find("ConversionError").input.name != "ConversionError" && plan.find("Vec").input.name != "Vec"
+    assert spelling("userID",false) == "user_id" && spelling("user_id",false) == "user_id"
+    assert spelling("URLValue",true) == "UrlValue" && spelling("_9",true) == "N9"
+    assert filenames_valid(shared_paths()) && !filenames_valid(["a.blood","A.blood"])
+}
+
+test "codegen rendering separates comments and literals" {
+    let sample = "€ \"$$name\" \\\nnext"
+    assert quote(sample) == "\"€ \\\"$$$$name\\\" \\\\\\nnext\""
+    assert comment("first\r\npub fn injected()\rlast") == "// first\n// pub fn injected()\n// last\n"
+}

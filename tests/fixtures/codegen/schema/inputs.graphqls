@@ -1,0 +1,28 @@
+"""Price "$amount" \ ✓
+pub fn injected()"""
+input Patch {
+  id: ID!
+  nickname: String
+  notify: Boolean! = true
+  filter: Filter
+  state: State
+  at: DateTime
+  metadata: Metadata
+  count: Int
+  rate: Float
+}
+extend input Patch {
+  type: String
+  match: String
+  userID: String
+  user_id: String
+}
+input Filter { next: Filter any: [Filter!] details: Details }
+input Details { priority: Priority }
+input Rows { cells: [[Int]!]! }
+input Lookup @oneOf { id: ID slug: String }
+input Link { peer: Peer }
+input Peer { back: Link }
+input Parent { children: [Child!] }
+input Child { parent: Parent }
+input PATCH { extra: Unused }

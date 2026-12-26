@@ -1,0 +1,195 @@
+namespace graphql_client_codegen
+
+@derive(Copy, Eq)
+enum Shape { Record, Choice, Enum, Scalar }
+
+struct Member {
+    wire: str
+    named_type: str = ""
+    // Outer member presence is separate from the nullability of each item.
+    nullable: bool = false
+    required: bool = false
+    items: Vec<bool> = []
+    boxed: bool = false
+    name: str = ""
+}
+
+struct Direction {
+    used: bool = false
+    operation: bool = false
+    name: str = ""
+    adapter: str = ""
+    helper: str = ""
+}
+
+struct Definition {
+    wire: str
+    shape: Shape
+    description: str = ""
+    members: Vec<Member> = []
+    input: Direction = .{}
+    output: Direction = .{}
+}
+
+struct Plan {
+    types: Vec<Definition> = []
+    ids: Map<str, u64> = Map.new<str, u64>()
+}
+
+fn Plan.find(plan: Plan, name: str) -> view Definition {
+    let .Some(id) = plan.ids.lookup(name) else { assert false; return plan.types[0] }
+    plan.types[id]
+}
+
+fn builtin(name: str) -> Option<str> {
+    match name {
+        "String" | "ID" => .Some("str"),
+        "Int" => .Some("i32"),
+        "Boolean" => .Some("bool"),
+        "Float" => .Some("f64"),
+        _ => .None
+    }
+}
+
+struct Need {
+    key: str
+    input: bool
+    at: Mark
+    coordinate: str
+}
+
+priv fn use_of(d: graphql.schema.Declaration, key: str, input: bool) -> Need {
+    .{ key: key.clone(), input: input, at: .{ origin: d.origin(), pointer: d.json_path() },
+       coordinate: d.coordinate() ?? "" }
+}
+
+priv fn input_member(field: graphql.schema.Declaration, move r: graphql.schema.TypeRef) -> Member {
+    let m = Member {
+        wire: field.name().to_owned(), named_type: r.definition().name().to_owned(),
+        required: field.required() ?? false, nullable: r.nullable()
+    }
+    let inner = r.element_type()
+    while inner is .Some(item) {
+        m.items.push(item.nullable())
+        inner = item.element_type()
+    }
+    move m
+}
+
+priv fn definition(d: graphql.schema.Declaration, mut queue: Vec<Need>) -> Definition {
+    let shape: Shape = match d.kind() {
+        .InputObjectTypeDefinition => if d.is_one_of() { .Choice } else { .Record },
+        .EnumTypeDefinition => .Enum,
+        _ => .Scalar
+    }
+    let item = Definition { wire: d.name().to_owned(), shape: shape }
+    if d.description() is .Some(doc) { item.description = doc.to_owned() }
+    let fields = d.members()
+    for i in 0..fields.len() {
+        let .Some(field) = fields.at(i) else { continue }
+        if shape == .Enum {
+            item.members.push(.{ wire: field.name().to_owned() })
+        } else if field.type_ref() is .Some(r) {
+            queue.push(use_of(field, r.definition().name().to_owned(), true))
+            item.members.push(input_member(field, r))
+        }
+    }
+    item.members.sort_by { a, b => a.wire.cmp(b.wire) }
+    move item
+}
+
+// Complete an entire direction before adding schema-wide roots. A later
+// requirement for the other direction reuses the already collected members.
+priv fn collect(t: Target, sources: Sources, v: graphql.schema.SchemaView, mut queue: Vec<Need>, operation: bool,
+                mut plan: Plan, mut left: u64, mut log: Log) fails { Stop } {
+    let cursor = 0u64
+    while cursor < queue.len() {
+        let need = queue[cursor].clone()
+        cursor += 1
+        if left == 0 {
+            log.issue("plan", "PLAN_LIMIT", "Type traversal exceeds limits.work", need.at.resolve(sources))
+            fail Stop {}
+        }
+        left -= 1
+        let key = need.key
+        let id = if plan.ids.lookup(key) is .Some(existing) { existing } else {
+            let .Some(d) = v.definition(key) else {
+                log.issue("plan", "MISSING_TYPE", "Cannot resolve $key", need.at.resolve(sources))
+                fail Stop {}
+            }
+            if d.kind() == .ScalarTypeDefinition && builtin(key).is_none() && !t.scalars.contains(key) {
+                log.record(.{ target: t.name.clone(), stage: "plan", code: "MISSING_SCALAR",
+                    message: "Missing scalar mapping for $key", primary: need.at.resolve(sources),
+                    related: [declaration_site(d)], coordinate: need.coordinate.clone() })
+                fail Stop {}
+            }
+            let next = plan.types.len()
+            plan.ids.insert(key.clone(), next)
+            plan.types.push(definition(d, mut queue))
+            next
+        }
+        if need.input {
+            plan.types[id].input.used = true
+            if operation { plan.types[id].input.operation = true }
+        } else {
+            plan.types[id].output.used = true
+            if operation { plan.types[id].output.operation = true }
+        }
+    }
+}
+
+priv fn add_arguments(d: graphql.schema.Declaration, mut queue: Vec<Need>) {
+    let args = d.members()
+    for j in 0..args.len() {
+        if args.at(j) is .Some(arg) && arg.type_ref() is .Some(r) {
+            queue.push(use_of(arg, r.definition().name().to_owned(), true))
+        }
+    }
+}
+
+priv fn schema_roots(v: graphql.schema.SchemaView) -> Vec<Need> {
+    let queue: Vec<Need> = []
+    let types = v.types()
+    for i in 0..types.len() {
+        let .Some(d) = types.at(i) else { continue }
+        if d.is_input() { queue.push(use_of(d,d.name().to_owned(),true)) }
+        if d.is_leaf() { queue.push(use_of(d,d.name().to_owned(),false)) }
+        if !d.is_composite() { continue }
+        // Root objects are application types too. Traverse fields once even
+        // for schemas which assign the same object to multiple root roles.
+        let fields = d.members()
+        for j in 0..fields.len() {
+            let .Some(f) = fields.at(j) else { continue }
+            if f.type_ref() is .Some(r) && r.definition().is_leaf() {
+                queue.push(use_of(f,r.definition().name().to_owned(),false))
+            }
+            add_arguments(f,mut queue)
+        }
+    }
+    let directives = v.directives()
+    for i in 0..directives.len() {
+        if directives.at(i) is .Some(d) && d.origin() is .Source { .. } { add_arguments(d,mut queue) }
+    }
+    move queue
+}
+
+fn reachable(t: Target, sources: Sources, a: Analysis, mut log: Log) -> Plan fails { Stop } {
+    let v = a.schema.view()
+    let plan = Plan {}
+    let left = t.limits.work
+    let selected: Vec<Need> = []
+    for op in a.operations {
+        for u in op.variables {
+            selected.push(.{ key: u.named_type.clone(), input: true, at: u.at.clone(), coordinate: "${op.name}.${u.name}" })
+        }
+        for u in op.results {
+            selected.push(.{ key: u.named_type.clone(), input: false, at: u.at.clone(), coordinate: u.name.clone() })
+        }
+    }
+    collect(t,sources,v,mut selected,true,mut plan,mut left,mut log)?
+    if t.mode != .Operations {
+        let extra = schema_roots(v)
+        collect(t,sources,v,mut extra,false,mut plan,mut left,mut log)?
+    }
+    move plan
+}

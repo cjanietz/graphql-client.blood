@@ -1,0 +1,70 @@
+namespace graphql_client_codegen
+
+fn target_for(mode: Mode) -> Target {
+    let t = Target { name: "shop", ns: "sample", mode: mode }
+    t.scalars.insert("DateTime", .Typed { input: "Instant", output: "DisplayTime",
+                                        encode: "write_date", decode: "read_date" })
+    t.scalars.insert("Metadata", .Opaque)
+    t.scalars.insert("Unused", .Opaque)
+    t
+}
+
+fn reject_literal(scalar: str, node: graphql.Node) -> bool { false }
+
+priv fn load_for_test(t: Target, sources: Sources) -> Result<Report, Report> {
+    let log = Log { name: t.name.clone(), limit: t.limits.issues }
+    try {
+        check_inputs(t, sources, false, mut log)?
+        let schema = load_schema(t, sources.schema, reject_literal, mut log)?
+        let v = schema.view()
+        assert v.input_field("Rows", "cells") is .Some(c) && c.type_ref() is .Some(r) && r.text() == "[[Int]!]!"
+        assert v.input_field("Patch", "user_id").is_some()
+    } catch { Stop {} => return .Err(log.finish()) }
+    if log.failed { .Err(log.finish()) } else { .Ok(log.finish()) }
+}
+
+test "codegen loader permutation and independent snapshot envelopes" {
+    let t = target_for(.Dsl)
+    let files = codegen_sdl()
+    assert load_for_test(t, .{ schema: .Sdl(files.clone()) }).is_ok()
+    files.reverse()
+    assert load_for_test(t, .{ schema: .Sdl(move files) }).is_ok()
+    let snap = codegen_json()
+    assert load_for_test(t, .{ schema: .Snapshot(snap.clone()) }).is_ok()
+    snap.text = "{\"data\":${snap.text}}"
+    assert load_for_test(t, .{ schema: .Snapshot(move snap) }).is_ok()
+}
+
+test "codegen loader rejects ambiguous labels and schema kinds" {
+    let t = target_for(.Dsl)
+    let files = codegen_sdl()
+    files.push(codegen_json())
+    assert load_for_test(t, .{ schema: .Sdl(move files) }) is .Err(e) && e.issues[0].code == "SCHEMA"
+    let s = Source { name: "x", text: "type Query { id: ID }" }
+    assert load_for_test(t, .{ schema: .Sdl([s.clone(),s.clone()]) }) is .Err(e)
+        && e.issues[0].code == "DUPLICATE_SOURCE_NAME" && e.issues[0].primary.source == "x"
+    assert load_for_test(target_for(.Both), .{ schema: .Sdl([s.clone()]), documents: [s.clone()] }) is .Err(e)
+        && e.issues[0].code == "DUPLICATE_SOURCE_NAME"
+    assert load_for_test(t, .{ schema: .Sdl([]) }) is .Err(e) && e.issues[0].code == "SCHEMA"
+}
+
+test "codegen loader strict paths and compatibility notices" {
+    let t = target_for(.Dsl)
+    let snap = codegen_json()
+    snap.text = snap.text.replace("\"isOneOf\": false,", "")
+    assert load_for_test(t, .{ schema: .Snapshot(snap.clone()) }) is .Err(r)
+        && r.issues[0].code == "INTROSPECTION_MISSING_FEATURE" && r.issues[0].primary.pointer.ends_with("/isOneOf")
+    t.compatible = true
+    let .Ok(report) = load_for_test(t, .{ schema: .Snapshot(move snap) }) else { assert false; return }
+    assert report.issues.len() == 9
+    for d in report.issues {
+        assert d.code == "ASSUMED_FALSE" && d.severity == .Warning && d.message.contains("false")
+        assert d.primary.source == "schema.json" && d.primary.pointer.contains("/types/")
+    }
+    for compatible in [true, false] {
+        let broken = Source { name: "bad.json", text: "{\"__schema\":{\"queryType\":{\"name\":\"Query\"},\"mutationType\":null,\"subscriptionType\":null,\"types\":[{\"name\":\"Query\",\"kind\":\"OBJECT\",\"fields\":null,\"interfaces\":[]}],\"directives\":[]}}" }
+        t.compatible = compatible
+        assert load_for_test(t, .{ schema: .Snapshot(move broken) }) is .Err(e)
+            && e.issues[0].primary.source == "bad.json" && e.issues[0].primary.pointer == "/__schema/types/0/fields"
+    }
+}

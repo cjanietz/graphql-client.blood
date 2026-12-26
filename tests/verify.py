@@ -6,12 +6,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from checks import (ROOT, CheckError, cache_packages, check_and_lint, fetch_locked,
-                    require, run, test_members)
+                    require, required_suite, run, test_members)
+from cli import verify_cli
+from codegen import verify_codegen
 from consumers import verify_consumers
 from interop import stage_server, verify_server
 from profile import verify_profile
+from publication import verify_publication
 from reference import verify_reference
-from runtime_checks import CONSUMERS, required_suite, round_trip, verify_runtime_consumer
+from runtime_checks import CONSUMERS, round_trip, verify_runtime_consumer
 from typechecks import verify_types
 from workspace import MEMBERS, check_graphql_pin, check_workspace, copy_workspace
 
@@ -49,6 +52,12 @@ def verify(work):
         verify_types(work / "typechecks")
         for mode in ("debug", "release"):
             required_suite(workspace, "Runtime", mode, "graphql_client.runtime ", 30)
+    with stage("Shared generation and runtime-only Git consumers"):
+        verify_codegen(work / "codegen")
+    with stage("Offline command"):
+        verify_cli(work / "cli", work / "codegen/direct")
+    with stage("Publication and rollback"):
+        verify_publication(work / "publication", work / "cli")
     with stage("Reference fixtures"):
         verify_reference()
     for mode in ("debug", "release"):

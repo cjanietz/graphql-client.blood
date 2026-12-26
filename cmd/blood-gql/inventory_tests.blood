@@ -1,0 +1,39 @@
+namespace blood_gql
+
+test "cli inventory exact bytes sorted paths and empty file set" {
+    let empty = Prepared { name: "shop", out: "gen", files: [] }
+    assert parse_inventory(inventory(empty),"shop")?.len() == 0
+    assert digest("abc") == "blake3:6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+    let item = Prepared { name: "shop", out: "gen", files: [
+        .{ path: "scalars.blood", text: "abc" }, .{ path: "inputs.blood", text: "abc\n" }
+    ] }
+    let text = inventory(item)
+    let parsed = parse_inventory(text,"shop")?
+    assert parsed.len() == 2 && parsed.get_view("inputs.blood") is .Some(k)
+        && k == digest("abc\n") && k != digest("abc")
+    item.files.reverse()
+    assert inventory(item) == text && !text.contains(inventory_name())
+    assert text.find("inputs.blood")? < text.find("scalars.blood")?
+}
+
+test "cli inventory rejects foreign and unsafe entries" {
+    let item = Prepared { name: "shop", out: "gen", files: [
+        .{ path: "scalars.blood", text: "abc" }, .{ path: "inputs.blood", text: "other" }
+    ] }
+    let text = inventory(item)
+    assert (try parse_inventory(text,"admin")).is_err()
+    for path in ["../inputs.blood","/inputs.blood","foreign.blood","scalars.blood",".blood-gql-files.json"] {
+        assert (try parse_inventory(text.replace("inputs.blood",path),"shop")).is_err()
+    }
+    for bad in ["{", "{}", text.replace("shared","other"), text.replace("blake3:", "fake:"),
+                text.replace("\"generator\":1","\"generator\":2"), text.replace("\"version\":1","\"version\":2"),
+                text.replace("\"version\":1","\"version\":1, \"vers\\u0069on\":1")] {
+        assert (try parse_inventory(bad,"shop")).is_err()
+    }
+}
+
+test "cli discovery component matcher" {
+    assert matches("*.graphql","a.graphql") && !matches("*.graphql","a.graphqls")
+    assert matches("q*e*y*","query") && matches("*a*a*a*b","aaaaaaaaab")
+    assert matches("*","é") && !matches("*a*a*b","aaaaaaaaac")
+}

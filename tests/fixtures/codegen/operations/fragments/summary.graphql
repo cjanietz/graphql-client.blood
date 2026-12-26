@@ -1,0 +1,8 @@
+fragment Summary on Item {
+  id
+  at
+  count
+  rate
+  active
+  title
+}

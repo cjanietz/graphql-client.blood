@@ -1,0 +1,23 @@
+namespace blood_gql
+
+fn say(text: str) needs { std.sys.Stdio } fails { Problem } {
+    let line = "$text\n"
+    std.sys.Stdio.write_out(line) ?? fail problem("stdout","","cannot write result")
+}
+
+fn command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Writer } fails { Problem } {
+    let request = arguments(cli_args())?
+    let p = project(request)?
+    let prepared = prepare(p)?
+    let batches = compare(p.root,prepared)?
+    if !request.check { publish(p.root,batches)? }
+    summarize(batches,request.check)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let result = provide { Local } { try command() }
+    match move result {
+        .Err(p) => { std.sys.Stdio.eprintln(p.message); 2 },
+        .Ok(status) => status
+    }
+}

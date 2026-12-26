@@ -1,0 +1,70 @@
+namespace graphql_client_codegen
+
+// Iterative Kosaraju over singular edges. A list already supplies indirection.
+// Postorder on the original graph lets the reverse pass label each component
+// without placing schema-sized recursion on the generator's stack.
+priv fn finishing_order(edges: Vec<Vec<u64>>) -> Vec<u64> {
+    let order: Vec<u64> = []
+    let seen: Vec<bool> = [false for _ in 0..edges.len()]
+    let stack: Vec<(u64,bool)> = []
+    for i in 0..edges.len() {
+        if seen[i] { continue }
+        stack.push((i,false))
+        while stack.try_pop() is .Some(step) {
+            let (node,finish) = step
+            if finish { order.push(node); continue }
+            if seen[node] { continue }
+            seen[node] = true
+            stack.push((node,true))
+            for child in edges[node] {
+                if !seen[child] { stack.push((child,false)) }
+            }
+        }
+    }
+    move order
+}
+
+fn layout(mut plan: Plan) {
+    let n = plan.types.len()
+    let edges: Vec<Vec<u64>> = [[] for _ in 0..n]
+    let back: Vec<Vec<u64>> = [[] for _ in 0..n]
+    for i in 0..n {
+        for m in plan.types[i].members {
+            if !m.items.is_empty() || m.named_type.is_empty() { continue }
+            let .Some(child) = plan.ids.lookup(m.named_type) else { continue }
+            edges[i].push(child)
+            back[child].push(i)
+        }
+    }
+    let components: Vec<u64> = [n for _ in 0..n]
+    let order = finishing_order(edges)
+    while order.try_pop() is .Some(root) {
+        if components[root] != n { continue }
+        let stack: Vec<u64> = [root]
+        while stack.try_pop() is .Some(i) {
+            if components[i] != n { continue }
+            components[i] = root
+            for from_id in back[i] { stack.push(from_id) }
+        }
+    }
+    for i in 0..n {
+        for j in 0..plan.types[i].members.len() {
+            if !plan.types[i].members[j].items.is_empty() { continue }
+            let .Some(id) = plan.ids.lookup(plan.types[i].members[j].named_type) else { continue }
+            if components[i] == components[id] { plan.types[i].members[j].boxed = true }
+        }
+    }
+}
+
+fn member_type(plan: Plan, m: Member, choice: bool) -> str {
+    let name = plan.find(m.named_type).input.name.clone()
+    if m.boxed { name = "Box<$name>" }
+    let i = m.items.len()
+    while i > 0 {
+        i -= 1
+        if m.items[i] { name = "Option<$name>" }
+        name = "Vec<$name>"
+    }
+    if choice || m.required { return name }
+    if m.nullable { "graphql_client.Input<$name>" } else { "graphql_client.Defaulted<$name>" }
+}

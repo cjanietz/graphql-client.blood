@@ -1,0 +1,7 @@
+query ReadItem($id: ID!, $by: Lookup) {
+  item(id: $id) { ...Summary ...Summary }
+  search(by: $by) {
+    ... on Item { state }
+    ... on Note { metadata }
+  }
+}

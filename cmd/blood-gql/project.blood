@@ -1,0 +1,141 @@
+namespace blood_gql
+
+struct Project {
+    root: str
+    targets: Vec<graphql_client_codegen.Selection>
+    owners: Map<str,str> = Map.new<str,str>()
+}
+
+fn problem(name: str, file: str, reason: str) -> Problem {
+    .{ message: "$name $file: $reason" }
+}
+
+fn inspect_path(path: str, label: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { Problem } {
+    try { .Some(std.sys.Fs.lstat(path)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None,
+        std.sys.IoError { .. } => fail problem(label,path,"cannot inspect file")
+    }
+}
+
+fn read_text(path: str, label: str, limit: u64) -> str needs { std.sys.Fs } fails { Problem } {
+    try {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,limit)?
+        bytes.into_str()?
+    } catch {
+        std.sys.IoError { .. } => fail problem(label,path,"cannot read bounded regular file"),
+        std.Malformed { .. } => fail problem(label,path,"expected UTF-8")
+    }
+}
+
+fn check_directory(root: str, relative: str, label: str) needs { std.sys.Fs } fails { Problem } {
+    let path = root.clone()
+    for part in relative.split("/") {
+        path = std.path.join(path,part)
+        let .Some(stat) = inspect_path(path,label)? else { return }
+        if stat.kind != .Dir { fail problem(label,path,"expected directory without symlinks") }
+    }
+}
+
+priv fn normalize(path: str, pattern: bool, label: str) -> str fails { Problem } {
+    if path.len() > 4096 || path.starts_with("/") || path.contains("\\") || path.contains(":")
+        || (!pattern && path.contains("*")) {
+        fail problem(label,"path","expected a relative local path")
+    }
+    for i in 0..path.len() {
+        if path.byte(i) < 32 || path.byte(i) == 127 { fail problem(label,"path","invalid control character") }
+    }
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." || (part.contains("**") && part != "**") {
+            fail problem(label,path,"unsafe path or malformed pattern")
+        }
+        parts.push(part.clone())
+    }
+    if parts.is_empty() || parts.len() > 64 { fail problem(label,path,"expected 1 to 64 local components") }
+    std.text.join(parts,"/")
+}
+
+// A component boundary matters. The owner of gen/api also owns gen/api/x,
+// and has no claim on gen/api2. Case folding protects portable projects.
+fn owner(owners: Map<str,str>, path: str) -> Option<str> {
+    let prefix = ""
+    for part in path.lower().split("/") {
+        if !prefix.is_empty() { prefix.push("/") }
+        prefix.push(part)
+        if owners.get_view(prefix) is .Some(name) { return .Some(name.to_owned()) }
+    }
+    .None
+}
+
+priv fn check_patterns(mut paths: Vec<str>, owners: Map<str,str>, parents: Map<str,str>, name: str) fails { Problem } {
+    for i in 0..paths.len() {
+        let input = normalize(paths[i],true,name)?
+        if owner(owners,input) is .Some(other) {
+            fail problem(name,input,"input overlaps output owned by $other")
+        }
+        if parents.get_view(input.lower()) is .Some(other) {
+            fail problem(name,input,"input would be an output directory for $other")
+        }
+        paths[i] = move input
+    }
+    paths.sort_by { a, b => a.cmp(b) }
+}
+
+priv fn ownership(mut p: Project, config: str) needs { std.sys.Fs } fails { Problem } {
+    let parents = Map.new<str,str>()
+    let order: Vec<u64> = [i for i in 0..p.targets.len()]
+    for i in order {
+        p.targets[i].out = normalize(p.targets[i].out,false,p.targets[i].target.name)?
+    }
+    order.sort_by { a, b => p.targets[a].out.lower().cmp(p.targets[b].out.lower()) }
+    for i in order {
+        let name = p.targets[i].target.name
+        let path = p.targets[i].out
+        if owner(p.owners,path) is .Some(other) {
+            fail problem(name,path,"output overlaps $other")
+        }
+        p.owners.insert(path.lower(),name.clone())
+        let parts = path.lower().split("/")
+        let prefix = ""
+        for j in 0..parts.len()-1 {
+            if j != 0 { prefix.push("/") }
+            prefix.push(parts[j])
+            parents.insert(prefix.clone(),name.clone())
+        }
+    }
+    if owner(p.owners,config) is .Some(name) { fail problem(name,config,"output contains configuration") }
+    for i in 0..p.targets.len() {
+        let name = p.targets[i].target.name.clone()
+        check_patterns(mut p.targets[i].schema,p.owners,parents,name)?
+        check_patterns(mut p.targets[i].documents,p.owners,parents,name)?
+        check_directory(p.root,p.targets[i].out,name)?
+    }
+}
+
+fn project(request: Request) -> Project needs { std.sys.Fs } fails { Problem } {
+    let path = request.config
+    let parent = std.path.parent(path) ?? "."
+    let base = if parent.is_empty() { "." } else { parent.clone() }
+    let root = std.sys.Fs.resolve(base) ?? fail problem("config",path,"cannot resolve project directory")
+    let filename = std.path.file_name(path) ?? fail problem("config",path,"expected configuration file")
+    let text = read_text(std.path.join(root,filename),"config",1048576)?
+    let loaded = try graphql_client_codegen.read_config(text)
+    let selections = match move loaded {
+        .Ok(items) => move items,
+        .Err(d) => fail problem(d.target,"$path ${d.primary.pointer}","[${d.code}] ${d.message}")
+    }
+    selections.sort_by { a, b => a.target.name.cmp(b.target.name) }
+    let p = Project { root: move root, targets: move selections }
+    ownership(mut p,filename)?
+    if !request.target.is_empty() {
+        for i in 0..p.targets.len() {
+            if p.targets[i].target.name == request.target {
+                p.targets = [p.targets[i].clone()]
+                return move p
+            }
+        }
+        fail usage("Unknown target ${request.target}")
+    }
+    move p
+}

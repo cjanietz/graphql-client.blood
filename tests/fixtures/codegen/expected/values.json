@@ -1,0 +1,19 @@
+{
+  "id": "0042",
+  "nickname": "",
+  "notify": false,
+  "count": 0,
+  "rate": 1.5,
+  "at": "d:42",
+  "metadata": {
+    "key": [
+      true,
+      null
+    ]
+  },
+  "state": "Unknown",
+  "type": "a",
+  "match": "b",
+  "userID": "one",
+  "user_id": "two"
+}

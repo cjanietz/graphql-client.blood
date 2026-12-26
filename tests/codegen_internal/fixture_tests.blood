@@ -1,0 +1,42 @@
+namespace graphql_client_codegen
+
+priv fn facts(v: graphql.schema.SchemaView) -> Vec<str> {
+    let rows: Vec<str> = []
+    let types = v.types()
+    for i in 0..types.len() {
+        let .Some(d) = types.at(i) else { assert false; continue }
+        rows.push("${d.name()} ${d.is_one_of()}")
+        let fields = d.members()
+        for j in 0..fields.len() {
+            let .Some(f) = fields.at(j) else { assert false; continue }
+            let t = if f.type_ref() is .Some(r) { r.text() } else { "" }
+            let value = if f.default_value() is .Some(default_node) { default_node.syntax().value.clone() } else { "" }
+            rows.push("${d.name()}.${f.name()} $t $value")
+        }
+    }
+    rows.sort_by { a, b => a.cmp(b) }
+    rows
+}
+
+test "codegen fixture split SDL and strict snapshot agree" {
+    let inputs: Vec<graphql.SourceInput> = [graphql.SourceInput { name: s.name.clone(), text: s.text.clone() } for s in codegen_sdl()]
+    let .Ok(sources) = graphql.load_sources(inputs, graphql.Options {}, 5) else { assert false; return }
+    let .Ok(sdl) = graphql.schema.compile(move sources, graphql.schema.CompileOptions {}) else { assert false; return }
+    let saved = codegen_json()
+    let .Ok(imported) = graphql.introspection.load(.{ name: saved.name.clone(), text: saved.text.clone() }, .{}) else {
+        assert false
+        return
+    }
+    let v = imported.view()
+    assert v.types().len() == 20
+    assert facts(v) == facts(sdl.view())
+    assert v.definition("Lookup") is .Some(lookup) && lookup.is_one_of()
+    assert v.input_field("Rows","cells") is .Some(c) && c.type_ref() is .Some(t) && t.text() == "[[Int]!]!"
+    assert v.input_field("Patch","notify") is .Some(n) && n.required() == .Some(false)
+        && n.default_value() is .Some(val) && val.syntax().value == "true"
+    assert v.input_field("Patch","id") is .Some(id) && id.required() == .Some(true)
+    assert v.input_field("Patch","userID").is_some()
+    assert v.argument("Mutation","save","patch") is .Some(p) && p.type_ref() is .Some(t) && t.text() == "Patch!"
+    assert codegen_docs().len() == 3 && profile_docs().len() == 3
+    assert profile_sdl().len() == 2 && !profile_json().text.is_empty()
+}

@@ -1,0 +1,153 @@
+namespace blood_gql
+
+// All mutations pass through one boundary. The process tests substitute a
+// writer that can fail a particular action while using the real filesystem.
+@derive(Copy, Eq, Show)
+enum Action { Create, Stage, Backup, Install, Restore, Remove, Cleanup }
+
+service Writer {
+    fn update(action: Action, target: str, path: str, other: str) fails { Problem }
+}
+
+layer Local: Writer needs { std.sys.Fs } {
+    fn update(action: Action, target: str, path: str, other: str) fails { Problem } {
+        local_update(action,target,path,other)?
+    }
+}
+
+fn local_update(action: Action, target: str, path: str, other: str)
+    needs { std.sys.Fs } fails { Problem } {
+    try {
+        match action {
+            .Create => std.sys.Fs.create_dir_mode(path,448u32)?,
+            .Stage => std.sys.Fs.write_atomic(path,other)?,
+            .Backup => std.sys.Fs.rename(path,other)?,
+            .Install | .Restore => std.sys.Fs.rename(other,path)?,
+            .Remove | .Cleanup => std.sys.Fs.remove(path)?
+        }
+    } catch { std.sys.IoError { .. } => fail problem(target,path,"$action failed") }
+}
+
+priv struct Touched { name: str, path: str, backup: str = "" }
+
+priv struct Journal {
+    created: Vec<Touched> = []
+    temporary: Vec<Touched> = []
+    edits: Vec<Touched> = []
+}
+
+priv fn scratch(root: str, b: Batch) -> str {
+    std.path.join(std.path.join(root,b.out),".blood-gql-stage")
+}
+
+priv fn stage(root: str, b: Batch, mut log: Journal)
+    needs { std.sys.Fs, Writer } fails { Problem } {
+    let path = root.clone()
+    for part in b.out.split("/") {
+        path = std.path.join(path,part)
+        if inspect_path(path,b.name)? is .Some(stat) {
+            if stat.kind != .Dir { fail problem(b.name,path,"unsafe output component") }
+        } else {
+            Writer.update(.Create,b.name,path,"")?
+            log.created.push(.{ name: b.name.clone(), path: path.clone() })
+        }
+    }
+    let dir = scratch(root,b)
+    if inspect_path(dir,b.name)?.is_some() { fail problem(b.name,dir,"existing staging directory, inspect before retrying") }
+    Writer.update(.Create,b.name,dir,"")?
+    log.temporary.push(.{ name: b.name.clone(), path: dir.clone() })
+    for i in 0..b.entries.len() {
+        let e = b.entries[i]
+        if e.after is .Some(content) {
+            // Neither backups nor replacements have a Blood file extension.
+            let file = std.path.join(dir,"new-$i")
+            log.temporary.push(.{ name: b.name.clone(), path: file.clone() })
+            Writer.update(.Stage,b.name,file,content)?
+        }
+    }
+}
+
+priv fn recheck(root: str, b: Batch, e: Entry) needs { std.sys.Fs } fails { Problem } {
+    check_directory(root,b.out,b.name)?
+    let current = existing(root,b,e.path)?
+    let hash: Option<str> = if current is .Some(value) { .Some(digest(value)) } else { .None }
+    if hash != e.before { fail problem(b.name,e.path,"ownership changed before publication") }
+}
+
+priv fn install(root: str, b: Batch, i: u64, mut log: Journal)
+    needs { std.sys.Fs, Writer } fails { Problem } {
+    let e = b.entries[i]
+    let path = std.path.join(std.path.join(root,b.out),e.path)
+    let dir = scratch(root,b)
+    recheck(root,b,e)?
+    if e.before.is_some() {
+        let backup = std.path.join(dir,"old-$i")
+        Writer.update(.Backup,b.name,path,backup)?
+        log.edits.push(.{ name: b.name.clone(), path: path.clone(), backup: move backup })
+    }
+    if e.after.is_some() {
+        Writer.update(.Install,b.name,path,std.path.join(dir,"new-$i"))?
+        if e.before.is_none() { log.edits.push(.{ name: b.name.clone(), path: path.clone() }) }
+    }
+}
+
+priv fn apply_batch(root: str, batches: Vec<Batch>, mut log: Journal)
+    needs { std.sys.Fs, Writer } fails { Problem } {
+    for b in batches {
+        if b.dirty() { stage(root,b,mut log)? }
+    }
+    for b in batches {
+        for e in b.entries { recheck(root,b,e)? }
+    }
+    // Inventories always come last, across all targets.
+    for inventory_pass in [false,true] {
+        for b in batches {
+            if !b.dirty() { continue }
+            for i in 0..b.entries.len() {
+                let e = b.entries[i]
+                if e.change == .Keep || (e.path == inventory_name()) != inventory_pass { continue }
+                install(root,b,i,mut log)?
+            }
+        }
+    }
+}
+
+priv fn rollback(mut log: Journal, mut errors: str) needs { std.sys.Fs, Writer } {
+    while log.edits.try_pop() is .Some(edit) {
+        let action: Action = if edit.backup.is_empty() { .Remove } else { .Restore }
+        if (try Writer.update(action,edit.name,edit.path,edit.backup)).is_err() {
+            errors.push("\nrollback failed for ${edit.name} ${edit.path}")
+            if !edit.backup.is_empty() { errors.push(", original retained at ${edit.backup}") }
+        }
+    }
+}
+
+priv fn cleanup(name: str, path: str, mut errors: str) needs { std.sys.Fs, Writer } {
+    try {
+        if inspect_path(path,name)?.is_some() { Writer.update(.Cleanup,name,path,"")? }
+    } catch { Problem { .. } => errors.push("\ncleanup failed for $name $path") }
+}
+
+fn publish(root: str, batches: Vec<Batch>) needs { std.sys.Fs, Writer } fails { Problem } {
+    let log = Journal {}
+    let result = try apply_batch(root,batches,mut log)
+    let errors = ""
+    if result is .Err(d) {
+        errors.push(d.message)
+        rollback(mut log,mut errors)
+    } else {
+        for e in log.edits {
+            if !e.backup.is_empty() { cleanup(e.name,e.backup,mut errors) }
+        }
+    }
+    // Only remove paths created here. Nonrecursive directory removal keeps
+    // unexpected files and any original that could not be restored.
+    while log.temporary.try_pop() is .Some(entry) { cleanup(entry.name,entry.path,mut errors) }
+    if result.is_err() {
+        while log.created.try_pop() is .Some(entry) { cleanup(entry.name,entry.path,mut errors) }
+    }
+    if !errors.is_empty() {
+        if result.is_ok() { errors = "Publication succeeded but cleanup failed$errors" }
+        fail Problem { message: move errors }
+    }
+}

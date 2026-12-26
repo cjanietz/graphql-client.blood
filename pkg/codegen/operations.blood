@@ -1,0 +1,165 @@
+namespace graphql_client_codegen
+
+// No operation, document or syntax views survive the per-operation callback.
+struct Use {
+    name: str
+    named_type: str
+    signature: str
+    required: bool
+    at: Mark
+}
+
+struct Dependencies {
+    name: str
+    variables: Vec<Use> = []
+    results: Vec<Use> = []
+    fragments: Vec<str> = []
+}
+
+struct Analysis {
+    schema: graphql.schema.Schema
+    operations: Vec<Dependencies> = []
+}
+
+priv fn check_directives(at: graphql.LocatedNode, mut log: Log) fails { Stop } {
+    let n = at.syntax()
+    if n.kind == .Directive && graphql.ast.name(n) is .Some(name) && (name == "defer" || name == "stream") {
+        log.issue("operations", "INCREMENTAL_DELIVERY", "Unsupported directive @$name", located(at))
+        fail Stop {}
+    }
+    for i in 0..n.children.len() {
+        if at.at(i) is .Some(child) { check_directives(child, mut log)? }
+    }
+}
+
+priv fn index_files(t: Target, files: Vec<Source>, mut log: Log) -> graphql.DocumentIndex fails { Stop } {
+    let sources = parse_files(files, t.limits, mut log)?
+    let index = match move graphql.index_documents(move sources, t.limits.work, t.limits.issues) {
+        .Ok(v) => move v,
+        .Err(report) => { log.import_errors("index", report); fail Stop {} }
+    }
+    if index.operation_count() == 0 {
+        log.issue("operations", "MISSING_OPERATION", "Expected a query or mutation", .{ source: files[sorted_indices(files)[0]].name.clone() })
+        fail Stop {}
+    }
+    for i in 0..index.operation_count() {
+        let .Some(op) = index.operation_at(i) else { continue }
+        let at = op.definition()
+        if i >= t.limits.operations {
+            log.issue("operations", "OPERATION_COUNT", "Collection exceeds limits.operations", located(at))
+            fail Stop {}
+        }
+        if graphql.ast.name(at.syntax()).is_none() {
+            log.issue("operations", "ANONYMOUS_OPERATION", "Expected a named operation", located(at))
+            fail Stop {}
+        }
+        if at.syntax().value == "subscription" {
+            log.issue("operations", "SUBSCRIPTION", "Subscriptions are unsupported", located(at))
+            fail Stop {}
+        }
+    }
+    for i in 0..index.len() {
+        if index.at(i) is .Some(node) { check_directives(node, mut log)? }
+    }
+    move index
+}
+
+priv fn document_notices(t: Target, doc: graphql.validate.ValidatedDocument, mut log: Log) {
+    for i in 0..doc.deprecated_uses().len() {
+        let usage = doc.deprecated_uses()[i]
+        let d = usage.declaration
+        log.record(.{ target: t.name.clone(), stage: "validate", code: "DEPRECATED",
+            severity: .Warning, message: "Use of a deprecated declaration",
+            coordinate: d.coordinate() ?? "", primary: located(usage.at), related: [declaration_site(d)] })
+    }
+    for i in 0..doc.unchecked_literals().len() {
+        let usage = doc.unchecked_literals()[i]
+        let coordinate = if usage.declaration is .Some(d) { d.coordinate() ?? "" } else { "" }
+        log.literal(t, usage.scalar.name(), "validate", coordinate, located(usage.at))
+    }
+}
+
+priv fn dependencies(plan: graphql.analyze.OperationPlan, name: str) -> Dependencies {
+    let items = Dependencies { name: name.clone() }
+    let variables = plan.variables()
+    for i in 0..variables.len() {
+        let .Some(v) = variables.at(i) else { continue }
+        let r = v.type_ref()
+        items.variables.push(.{ name: v.name().to_owned(), named_type: r.definition().name().to_owned(),
+            signature: r.text(), required: v.required(), at: .{ origin: v.definition().origin() } })
+    }
+    let fragments = plan.dependencies().fragments()
+    for i in 0..fragments.len() {
+        if fragments.at(i) is .Some(f) && graphql.ast.name(f.syntax()) is .Some(k) {
+            items.fragments.push(k.to_owned())
+        }
+    }
+
+    // References include the selected field and every concrete implementation
+    // contributed by abstract type branches. Avoid walking expanded spreads.
+    let refs = plan.dependencies().references()
+    for i in 0..refs.len() {
+        let .Some(link) = refs.at(i) else { continue }
+        let d = link.declaration()
+        if d.kind() != .FieldDefinition { continue }
+        let .Some(r) = d.type_ref() else { continue }
+        if !r.definition().is_leaf() { continue }
+        let site = if link.use_at(0) is .Some(u) { Mark { origin: u.at.origin() } }
+                   else { Mark { origin: d.origin(), pointer: d.json_path() } }
+        items.results.push(.{ name: d.coordinate() ?? d.name().to_owned(), named_type: r.definition().name().to_owned(),
+            signature: r.text(), required: !r.nullable(), at: move site })
+    }
+    move items
+}
+
+fn allowance(total: u64, count: u64, i: u64) -> u64 {
+    if count == 0 { return 0 }
+    let unit = total / count
+    if i < total % count { unit + 1 } else { unit }
+}
+
+priv fn operations(t: Target, move schema: graphql.schema.SchemaView, index: graphql.DocumentIndex,
+                   checker: |str, graphql.Node| -> bool, mut log: Log) -> Vec<Dependencies> fails { Stop } {
+    let limits = t.limits
+    let opts = graphql.validate.Options {
+        max_work: limits.work, max_spreads: limits.work, max_field_pairs: limits.work,
+        max_issues: limits.issues, scalar_policy: policy(t)
+    }
+    let doc = match move graphql.validate.document_with(move schema, .Indexed(index), opts, checker) {
+        .Ok(d) => move d,
+        .Err(report) => { log.import_errors("validate", report); fail Stop {} }
+    }
+    document_notices(t, doc, mut log)
+    if log.failed { fail Stop {} }
+    let result: Vec<Dependencies> = []
+    for i in 0..doc.operation_count() {
+        let .Some(header) = graphql.analyze.operation_at(doc, i) else { fail Stop {} }
+        let .Some(label) = header.name() else { fail Stop {} }
+        let name = label.to_owned()
+        let share = allowance(limits.work, doc.operation_count(), i)
+        let options = graphql.analyze.Options {
+            max_work: share, max_spreads: share, max_records: share, max_issues: limits.issues
+        }
+        match move graphql.analyze.operation(doc, .Named(name.clone()), options) {
+            .Ok(plan) => result.push(dependencies(plan, name)),
+            .Err(report) => {
+                log.import_errors("analyze $name", report)
+                fail Stop {}
+            }
+        }
+    }
+    result
+}
+
+fn analyze(t: Target, sources: Sources, supplied_checker: bool, checker: |str, graphql.Node| -> bool,
+           mut log: Log) -> Analysis fails { Stop } {
+    check_inputs(t, sources, supplied_checker, mut log)?
+    let schema = load_schema(t, sources.schema, checker, mut log)?
+    let items: Vec<Dependencies> = []
+    if t.mode != .Dsl {
+        let index = index_files(t, sources.documents, mut log)?
+        items = operations(t, schema.view(), index, checker, mut log)?
+    }
+    if log.failed { fail Stop {} }
+    Analysis { schema: move schema, operations: move items }
+}

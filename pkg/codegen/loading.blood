@@ -1,0 +1,129 @@
+namespace graphql_client_codegen
+
+fn policy(t: Target) -> graphql.schema.ScalarPolicy {
+    if t.allow_unchecked_literals.is_empty() { .Strict } else { .Opaque }
+}
+
+fn parser_options(limits: Limits) -> graphql.Options {
+    .{ max_bytes: limits.source_bytes, max_tokens: limits.work, max_comments: limits.work,
+       max_depth: 64, locations: true }
+}
+
+priv fn check_source(s: Source, mut seen: Map<str, bool>, mut left: u64, mut log: Log) fails { Stop } {
+    if s.name.is_empty() || seen.contains(s.name) {
+        let code = if s.name.is_empty() { "EMPTY_SOURCE_NAME" } else { "DUPLICATE_SOURCE_NAME" }
+        log.issue("sources", code, "Expected a unique source label", .{ source: s.name.clone() })
+        fail Stop {}
+    }
+    if s.text.len() > left {
+        log.issue("sources", "SOURCE_BYTES", "Combined input exceeds limits.sourceBytes", .{ source: s.name.clone() })
+        fail Stop {}
+    }
+    left -= s.text.len()
+    seen.insert(s.name.clone(), true)
+}
+
+priv fn sorted_indices(files: Vec<Source>) -> Vec<u64> {
+    let order: Vec<u64> = [i for i in 0..files.len()]
+    order.sort_by { a, b => files[a].name.cmp(files[b].name) }
+    order
+}
+
+fn check_inputs(t: Target, sources: Sources, supplied_checker: bool, mut log: Log) fails { Stop } {
+    if (try check_target(t, "")) is .Err(d) { log.record(move d); fail Stop {} }
+    if supplied_checker && !t.allow_unchecked_literals.is_empty() {
+        log.issue("config", "LITERAL_POLICY", "Choose a checker or allowUncheckedLiterals", .{ pointer: "/allowUncheckedLiterals" })
+        fail Stop {}
+    }
+    let count = match sources.schema { .Sdl(files) => files.len(), .Snapshot(_) => 1u64 }
+    if count == 0 { log.issue("sources", "SCHEMA", "No schema sources", .{}); fail Stop {} }
+    if (t.mode == .Dsl) != sources.documents.is_empty() {
+        log.issue("sources", "DOCUMENTS", "Documents are required only for operations and both", .{})
+        fail Stop {}
+    }
+    if count > t.limits.sources || sources.documents.len() > t.limits.sources - count {
+        log.issue("sources", "SOURCE_COUNT", "Combined input exceeds limits.sources", .{})
+        fail Stop {}
+    }
+    let seen = Map.new<str, bool>()
+    let left = t.limits.source_bytes
+    match sources.schema {
+        .Sdl(files) => {
+            for i in sorted_indices(files) {
+                let s = files[i]
+                if s.name.ends_with(".json") {
+                    log.issue("sources", "SCHEMA", "Use a single snapshot for JSON", .{ source: s.name.clone() })
+                    fail Stop {}
+                }
+                check_source(s, mut seen, mut left, mut log)?
+            }
+        },
+        .Snapshot(file) => check_source(file, mut seen, mut left, mut log)?
+    }
+    for i in sorted_indices(sources.documents) {
+        check_source(sources.documents[i], mut seen, mut left, mut log)?
+    }
+}
+
+fn parse_files(files: Vec<Source>, limits: Limits, mut log: Log) -> graphql.SourceSet fails { Stop } {
+    let inputs: Vec<graphql.SourceInput> = []
+    for i in sorted_indices(files) {
+        inputs.push(.{ name: files[i].name.clone(), text: files[i].text.clone() })
+    }
+    match move graphql.load_sources(inputs, parser_options(limits), limits.issues) {
+        .Ok(parsed) => move parsed,
+        .Err(report) => { log.import_errors("parse", report); fail Stop {} }
+    }
+}
+
+priv fn schema_notices(t: Target, v: graphql.schema.SchemaView, mut log: Log) {
+    if v.import_info() is .Some(info) {
+        for i in 0..info.notice_count() {
+            let .Some(n) = info.notice_at(i) else { continue }
+            let code = match n.kind {
+                .AssumedFalse => "ASSUMED_FALSE",
+                .CatalogNormalization => "CATALOG_NORMALIZATION",
+                .UnsupportedLocation => "UNSUPPORTED_LOCATION"
+            }
+            log.record(.{
+                target: t.name.clone(), stage: "snapshot", code: move code, severity: .Warning,
+                message: "${n.property} uses ${n.effective}", coordinate: n.coordinate.clone(),
+                primary: .{ source: info.name.clone(), pointer: n.path.clone() }
+            })
+        }
+    }
+    for i in 0..v.unchecked_count() {
+        let .Some(u) = v.unchecked_at(i) else { continue }
+        log.literal(t, u.scalar(), "schema", u.coordinate() ?? "", located(u.literal()))
+    }
+}
+
+fn load_schema(t: Target, input: Schema, checker: |str, graphql.Node| -> bool, mut log: Log)
+    -> graphql.schema.Schema fails { Stop } {
+    let options = graphql.schema.CompileOptions {
+        max_definitions: t.limits.work, max_work: t.limits.work,
+        max_issues: t.limits.issues, scalar_policy: policy(t)
+    }
+    let result = match input {
+        .Sdl(files) => {
+            let sources = parse_files(files, t.limits, mut log)?
+            graphql.schema.compile_with(move sources, options, checker)
+        },
+        .Snapshot(s) => graphql.introspection.load_with(.{ name: s.name.clone(), text: s.text.clone() }, .{
+            mode: if t.compatible { .Compatible } else { .Strict },
+            max_bytes: t.limits.source_bytes, max_json_values: t.limits.work,
+            max_json_depth: 128, max_type_depth: 64, constants: parser_options(t.limits), compile: options
+        }, checker)
+    }
+    match move result {
+        .Ok(schema) => {
+            schema_notices(t, schema.view(), mut log)
+            move schema
+        },
+        .Err(report) => {
+            let stage = if input is .Snapshot(_) { "snapshot" } else { "schema" }
+            log.import_errors(stage, report)
+            fail Stop {}
+        }
+    }
+}

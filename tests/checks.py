@@ -128,6 +128,20 @@ def test_suite(directory, label, mode, selection, env=None):
     return [choice["name"] for choice in result["choices"]]
 
 
+def required_suite(dest, name, mode, selection, minimum, env=None):
+    tests = test_suite(dest, name, mode, selection, env)
+    require(len(tests) >= minimum, f"{name} {mode}: missing required cases")
+    # Blood 0.0.20 refuses a zero-match filter before it returns suite counts.
+    try:
+        test_suite(dest, name, mode, selection + "intentionally absent case", env)
+    except CheckError as error:
+        require(f"{name} {mode}:" in str(error) and
+                ("no matching tests" in str(error) or "empty or incomplete test selection" in str(error)),
+                f"Unexpected empty-selection failure: {error}")
+    else:
+        raise CheckError(f"{name} {mode}: an empty selection passed")
+
+
 def test_members(directory, label, members, env=None):
     """A passing dependency's tests must not mask a missing package check."""
     for mode in ("debug", "release"):

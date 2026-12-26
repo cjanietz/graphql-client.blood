@@ -1,0 +1,55 @@
+namespace blood_gql
+
+struct Request {
+    check: bool
+    config: str = "graphql-client.json"
+    target: str = ""
+}
+
+struct Problem { message: str }
+
+fn usage(reason: str) -> Problem {
+    .{ message: "$reason\nusage: blood-gql generate|check --shared-only [--config PATH] [--target NAME]" }
+}
+
+fn arguments(args: Vec<str>) -> Request fails { Problem } {
+    if args.is_empty() || (args[0] != "generate" && args[0] != "check") { fail usage("Choose generate or check") }
+    let request = Request { check: args[0] == "check" }
+    let config = false
+    let shared = false
+    let i = 1u64
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if flag == "--shared-only" {
+            if shared { fail usage("Repeated --shared-only") }
+            shared = true
+            continue
+        }
+        if flag != "--config" && flag != "--target" { fail usage("Unknown argument") }
+        if i >= args.len() || args[i].starts_with("-") || args[i].trim().is_empty() {
+            fail usage("Missing value for $flag")
+        }
+        if flag == "--config" {
+            if config { fail usage("Repeated --config") }
+            config = true
+            request.config = args[i].clone()
+        } else {
+            if !request.target.is_empty() { fail usage("Repeated --target") }
+            request.target = args[i].clone()
+        }
+        i += 1
+    }
+    if !shared { fail usage("Full operation and DSL emitters are unavailable. Use --shared-only for shared types and conversions.") }
+    move request
+}
+
+fn cli_args() -> Vec<str> needs { std.sys.Env } {
+    let args: Vec<str> = []
+    // Seven arguments suffice to detect an excess argument or repeated flag.
+    for i in 0..7 {
+        let .Some(s) = std.sys.Env.arg(i) else { break }
+        args.push(move s)
+    }
+    move args
+}
