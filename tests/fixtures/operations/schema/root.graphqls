@@ -1,0 +1,7 @@
+type Query { health: Boolean! }
+
+type Mutation {
+  updateUser(patch: Patch!, note: String, notify: Boolean!): User!
+}
+
+type User { id: ID! nickname: String }

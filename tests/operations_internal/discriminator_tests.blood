@@ -1,0 +1,113 @@
+namespace graphql_client_codegen
+
+fn abstract_sources(text: str) -> Sources {
+    .{ schema: .Sdl(abstract_sdl()), documents: [.{ name: "types.graphql", text: text.clone() }] }
+}
+
+test "operations discriminator config defaults and preserve policy" {
+    let base = "{\"version\":1,\"targets\":[{\"name\":\"shop\",\"mode\":\"operations\",\"namespace\":\"sample.shop\",\"schema\":[\"types.graphqls\"],\"documents\":[\"q.graphql\"],\"out\":\"gen\""
+    let plain = read_config("$base}]}")?
+    assert plain[0].target.discriminator == .Auto && shop_target().discriminator == .Auto
+    let explicit = read_config("$base,\"discriminator\":\"auto\"}]}")?
+    assert explicit[0].target.discriminator == .Auto
+    let targets = read_config("$base,\"discriminator\":\"preserve\"}]}")?
+    let t = targets[0].target
+    assert t.discriminator == .Preserve
+    let .Err(d) = try read_config("$base,\"discriminator\":\"sometimes\"}]}") else { assert false; return }
+    assert d.code == "DISCRIMINATOR" && d.primary.pointer == "/targets/0/discriminator"
+    let s = abstract_sources("query Missing($$b:Boolean!) {\n  nodes { id kind: __typename @include(if:$$b) }\n}")
+    let error = operation_errors(t,s).issues[0]
+    assert error.code == "MISSING_TYPENAME" && error.primary.source == "types.graphql"
+    assert error.primary.line == 2 && error.primary.column == 3 && error.message.contains("Missing.nodes")
+    assert error.message.contains("unconditional __typename")
+    let authored = "query Fixed { nodes { kind: __typename id } future { code kind: __typename } }"
+    let fixed = inspect_operations(t,abstract_sources(authored))
+    assert fixed[0].client.document == authored && fixed[0].client.synthetic.is_empty()
+    assert fixed[0].client.models[1].tag == "kind"
+}
+
+test "operations discriminate common, conditional, lookalike and known-only selections" {
+    let t = shop_target()
+    for doc in [
+        "query Known { nodes { ... on Cat { kind: __typename } ... on Dog { kind: __typename } } }",
+        "query Lookalike { nodes { __typename: id } }",
+        "query Conditional($$show: Boolean!) { nodes { kind: __typename @include(if:$$show) } }",
+        "query Future { future { code } }"
+    ] {
+        let s = abstract_sources(doc)
+        let ops = inspect_operations(t,s)
+        assert ops[0].client.synthetic == "_gql_type"
+        assert ops[0].client.document.contains("_gql_type: __typename")
+        assert ops[0].client.models[1].tag == "_gql_type"
+        for m in ops[0].client.models {
+            for field in m.fields { assert field.member.wire != "_gql_type" }
+        }
+        check_standalone(s,ops[0])
+        t.discriminator = .Preserve
+        assert operation_errors(t,s).issues[0].code == "MISSING_TYPENAME"
+        t.discriminator = .Auto
+    }
+}
+
+fn shared_tags() -> Sources {
+    let s = abstract_sources("query Needs($$a: Boolean!, $$b: Boolean!) { ...Shared @include(if: $$a) nodes @include(if: $$b) { _gql_type_1: id } }
+        query Authored { ...Shared nodes { kind: __typename } }")
+    s.documents.push(.{ name: "fragment.graphql", text: "fragment Shared on Query { nodes { _gql_type: id } }" })
+    s
+}
+
+test "operations an unreachable parent still has a structurally verifiable tag" {
+    let t = shop_target()
+    let s = abstract_sources("query Skipped { nodes @skip(if:true) { id } future @include(if:false) { code } }")
+    let ops = inspect_operations(t,s)
+    let unit = ops[0].client
+    assert unit.models[0].fields[0].guard == 0 && unit.models[0].fields[1].guard == 0
+    assert unit.document.contains("{ id _gql_type: __typename }") && unit.document.contains("{ code _gql_type: __typename }")
+    check_standalone(s,ops[0])
+    t.discriminator = .Preserve
+    assert operation_errors(t,s).issues[0].code == "MISSING_TYPENAME"
+    let direct = abstract_sources("query Direct { nodes @skip(if:true) { kind: __typename } }")
+    assert inspect_operations(t,direct)[0].client.synthetic.is_empty()
+    let conditional = abstract_sources("query Conditional { nodes @skip(if:true) { kind: __typename @skip(if:true) } }")
+    assert operation_errors(t,conditional).issues[0].code == "MISSING_TYPENAME"
+}
+
+test "operations a private edit covers both parents without changing another operation" {
+    let s = shared_tags()
+    let ops = inspect_operations(shop_target(),s)
+    let query = "query Needs($$a: Boolean!, $$b: Boolean!) { ...Shared @include(if: $$a) nodes @include(if: $$b) { _gql_type_1: id _gql_type_2: __typename } }"
+    let fragment = "fragment Shared on Query { nodes { _gql_type: id _gql_type_2: __typename } }"
+    assert ops[0].client.document == "$query $fragment" && ops[0].client.synthetic == "_gql_type_2"
+    assert ops[1].client.document == "query Authored { ...Shared nodes { kind: __typename } } fragment Shared on Query { nodes { _gql_type: id } }"
+    assert ops[1].client.synthetic.is_empty() && ops[0].client.fragments[0].origin is .Source { name, .. } && name == "fragment.graphql"
+    let parents = ops[0].client.models[0].fields[0].sites
+    assert parents.len() == 2 && parents[0].origin is .Source { name, .. } && name == "fragment.graphql"
+    assert parents[1].origin is .Source { name, .. } && name == "types.graphql"
+    assert ops[0].client.bindings[0].uses[0].origin is .Source { name, .. } && name == "types.graphql"
+    for op in ops { check_standalone(s,op) }
+}
+
+test "operations transformed documents retain literal policy, bounded work and source sites" {
+    let schema = abstract_sdl()
+    schema.push(.{ name: "extra", text: "scalar DateTime extend type Query { entries(at: DateTime): [Node!]! }" })
+    let s = Sources { schema: .Sdl(move schema), documents: [
+        .{ name: "lookup.graphql", text: "query Lookup {\n  entries(at:\"today\") { id }\n}" }
+    ] }
+    let t = shop_target()
+    let rejected = operation_errors(t,s)
+    assert rejected.issues[0].code == "INVALID_SCALAR_LITERAL"
+    let checked = generate_with(t,s,|k,v| { k == "DateTime" && v.value == "today" })
+    assert checked is .Ok(g) && g.notices.issues.is_empty()
+    t.allow_unchecked_literals = ["DateTime"]
+    let .Ok(g) = generate(t,s) else { assert false; return }
+    assert g.notices.issues.len() == 1 && g.notices.issues[0].code == "UNCHECKED_LITERAL"
+    let ops = inspect_operations(t,s)
+    assert ops[0].client.document == "query Lookup { entries(at: \"today\") { id _gql_type: __typename } }"
+    let fresh = Sources { schema: s.schema.clone(), documents: [.{ name: "reparsed", text: ops[0].client.document.clone() }] }
+    assert generate(t,fresh).is_ok()
+    t.limits.output_bytes = 1
+    let d = operation_errors(t,s).issues[0]
+    assert d.stage == "print Lookup" && d.primary.source == "lookup.graphql" && d.primary.line == 2
+    t.limits.issues = 0
+    assert operation_errors(t,s).truncated
+}

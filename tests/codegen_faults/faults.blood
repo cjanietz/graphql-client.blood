@@ -8,11 +8,17 @@ layer Faults: Writer needs { std.sys.Fs, std.sys.Env } {
         if point == "readonly" { assert false }
         let inventory = path.ends_with(inventory_name())
         if target == "zulu" {
+            if action == .Install && path.contains("/operations/") && point == "operation" {
+                fail problem(target,path,"simulated operation failure")
+            }
             if action == .Stage && point == "stage" { fail problem(target,path,"simulated staging failure") }
             if action == .Install && !inventory && point == "second" { fail problem(target,path,"simulated installation failure") }
-            if action == .Install && inventory && (point == "inventory" || point == "rollback") {
+            if action == .Install && inventory && (point == "inventory" || point == "rollback" || point == "recover-operation") {
                 fail problem(target,path,"simulated inventory failure")
             }
+        }
+        if target == "alpha" && action == .Restore && path.ends_with("operations/read.blood") && point == "recover-operation" {
+            fail problem(target,path,"simulated operation restore failure")
         }
         if target == "alpha" && action == .Restore && path.ends_with("scalars.blood") && point == "rollback" {
             fail problem(target,path,"simulated restore failure")

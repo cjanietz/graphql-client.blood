@@ -1,0 +1,75 @@
+namespace sample
+
+priv fn bindings() -> shop.BindVariables {
+    let child = shop.Filter { any: .Value([]), details: .Value(.{ priority: .Value(.High) }) }
+    .{
+        user_id: "0042", values: [[.Some(1),.None],[]], by: .Slug("test"),
+        patch: .{ id: "42", state: .Value(.On), filter: .Value(.{ next: .Value(Box.new(move child)) }) },
+        date: .{ epoch: 12 }
+    }
+}
+
+test "binding consumer nested lists, OneOf, a recursive patch and exact wire names" {
+    let op = shop.bind(bindings())?
+    let json = std.json.Value.parse(op.request().body())?
+    let v = json.get("variables")?
+    assert v.len() == 5 && v.get("userID")?.as_str() == .Some("0042")
+    assert v.get("values")? == std.json.Value.parse("[[1,null],[]]")?
+    assert v.get("by")? == std.json.Value.parse("{\"slug\":\"test\"}")?
+    assert v.get("date")?.as_str() == .Some("d:12")
+    let patch = "{\"filter\":{\"next\":{\"any\":[],\"details\":{\"priority\":\"HIGH\"}}},\"id\":\"42\",\"state\":\"ON\"}"
+    assert v.get("patch")? == std.json.Value.parse(patch)?
+}
+
+test "binding consumer rejected or null date sends nothing and preserves the path" {
+    provide { graphql_client.Recording([]) } {
+        for nested in [true,false] {
+            let input = bindings()
+            input.user_id = "private-sentinel"
+            if nested { input.patch.at = .Value(.{ epoch: -1 }) } else { input.date.epoch = -2 }
+            let expected = if nested { "variables.patch.at" } else { "variables.date" }
+            let rejected = try {
+                let op = shop.bind(input)?
+                let _ = graphql_client.execute(op)?
+                false
+            } catch {
+                shop.ConversionError { scalar, path } => scalar == "DateTime" && path == expected,
+                _ => ?
+            }
+            assert rejected && graphql_client.RecordingLog.request_count() == 0
+        }
+    }
+}
+
+test "binding consumer preserve all ordered mutation occurrences and merge the response" {
+    let text = "mutation Order($$early: Boolean!) { a: store @include(if: $$early) b: erase a: store }"
+    for early in [true,false] {
+        let op = shop.order(.{ early: early })?
+        assert op.request().kind() == .Mutation && op.request().document() == text
+        let reply = graphql_client.RawReply.json("{\"data\":{\"a\":true,\"b\":false}}")
+        provide { graphql_client.Recording([.Ok(move reply)]) } {
+            let response = graphql_client.execute(op)?
+            let data = graphql_client.require_data(response)?
+            assert data.a && !data.b
+            let sent = graphql_client.RecordingLog.requests()
+            assert sent.len() == 1 && sent[0].document() == text
+            assert sent[0].variables().get("early")?.as_bool() == .Some(early)
+        }
+    }
+}
+
+test "binding consumer date, unknown enum, opaque output and path-aware failures" {
+    let op = shop.bind(bindings())?
+    let body = "{\"data\":{\"send\":{\"id\":\"0042\",\"count\":42,\"state\":\"PAUSED\",\"at\":\"d:12\",\"payload\":{\"a\":[null,true]}}}}"
+    let reply = graphql_client.decode_response(op,graphql_client.RawReply.json(body))?
+    let send = graphql_client.require_data(reply)?.send
+    assert send.id == "0042" && send.count == 42 && send.state is .Unknown(name) && name == "PAUSED"
+    assert send.at is .Some(date) && date.label == "d:12" && send.payload == std.json.Value.parse("{\"a\":[null,true]}")?
+    let bad = graphql_client.RawReply.json(body.replace("d:12","private-invalid-date"))
+    let .Err(.Model(a)) = try graphql_client.decode_response(op,bad) else { assert false; return }
+    assert a.detail.path == [.Key("send"),.Key("at")] && a.detail.expected == "DateTime"
+    assert a.detail.actual == .Some(.Str) && !"${a.detail}".contains("private-invalid-date")
+    let number = graphql_client.RawReply.json(body.replace(":42,",":2147483648,"))
+    let .Err(.Model(b)) = try graphql_client.decode_response(op,number) else { assert false; return }
+    assert b.detail.path == [.Key("send"),.Key("count")] && b.detail.expected == "Int!" && b.detail.actual == .Some(.Number)
+}

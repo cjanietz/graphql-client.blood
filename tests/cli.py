@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from checks import ROOT, rejected, require, required_suite, run
+from checks import ROOT, offline_lock, rejected, require, required_suite, run
 from codegen import configurations
 from generated import PAIRS, files
 from workspace import copy_workspace, runtime_workspace
@@ -269,12 +269,90 @@ def process_count(name, mode, count, minimum):
     print(f"{name} {mode}: {count} process checks passed", flush=True)
 
 
-def verify_cli(dest, direct=None):
+def operation_checks(cli, root, direct):
+    from operations import sources
+
+    for label, fixture in (("profile", "profile"), ("updates", "operations")):
+        app = root / label
+        shutil.copytree(ROOT / "tests/fixtures" / fixture, app)
+        out = app / "generated/shop"
+        shop = target(mode="operations", namespace="sample.shop", schema=["schema/*.graphqls"],
+                      documents=["operations/**/*.graphql"])
+        config = configure(app, shop)
+        args = ("--config", str(config))
+        cli.call(root, "check", *args, status=1, readonly=app, expect=("shop full drift", "operations/"))
+        cli.call(root, "generate", *args, expect=("shop full generated", "operations/"))
+        cli.call(root, "check", *args, readonly=app, expect=("shop full current",))
+        current = sources(out)
+        require(current and any(p.startswith("operations/") for p in current), "Missing operation sources")
+        if direct:
+            require(current == sources(direct / label), f"{label}: CLI differs from library")
+        for path in (app / "operations").rglob("*.graphql"):
+            path.write_bytes(path.read_text().replace("\n", "\r\n").encode())
+        (app / "schema/extra.graphqls").write_text("extend type User { birthday: String }\n")
+        cli.call(root, "check", *args, readonly=app, expect=("shop full current",))
+        configure(app, dict(shop, schema=["schema/introspection.json"]))
+        for path in (app / "schema").glob("*.graphqls"):
+            path.unlink()
+        cli.call(root, "check", *args, readonly=app, expect=("shop full current",))
+        cli.call(root, "generate", *args, readonly=app, expect=("shop full current",))
+        if direct:
+            require(current == sources(direct / (label + "_json")), f"{label}: snapshot differs from library")
+
+    for mode in ("dsl", "both"):
+        unavailable = target("later", mode=mode, schema=["schema/introspection.json"],
+                             documents=[] if mode == "dsl" else ["operations/**/*.graphql"])
+        configure(app, dict(shop, schema=["schema/introspection.json"]), unavailable)
+        for verb in ("generate", "check"):
+            cli.call(root, verb, *args, status=2, readonly=app, expect=("later", "unavailable", SHARED))
+            cli.call(root, verb, *args, "--target", "shop", readonly=app, expect=("shop full current",))
+        cli.call(root, "generate", *args, SHARED, "--target", "later", expect=("later shared",))
+        cli.call(root, "check", *args, SHARED, readonly=app, expect=("later shared current", "shop shared current"))
+
+
+def last_good_operations(cli, root, mode):
+    """A later invalid query must leave the entire previous runtime consumer usable."""
+    app = runtime_workspace(root)
+    app.mkdir()
+    (app / "package.blood").write_text(
+        'Package { name: "sample", caps: [], deps: [Dep { name: "graphql_client", caps: [] }] }\n')
+    for example in ("named", "mutation"):
+        shutil.copyfile(ROOT / "examples" / f"{example}.blood.example", app / f"{example}_tests.blood")
+    for fixture in ("profile", "operations"):
+        for directory in ("schema", "operations"):
+            shutil.copytree(ROOT / "tests/fixtures" / fixture / directory, app / fixture / directory)
+    config = app / CONFIG
+    shutil.copyfile(ROOT / "examples" / CONFIG, config)
+    cli.call(app, "generate", expect=("shop full generated", "edits full generated"))
+    cli.call(app, "check", readonly=app, expect=("shop full current", "edits full current"))
+    run(root, "blood", "pkg", "lock", "--offline")
+    run(root, "blood", "check")
+    lock = root / "package.lock"
+    original = lock.read_bytes()
+
+    # The first target has changed. A new, invalid sibling in the second
+    # target must prevent updating even the previously validated target.
+    (app / "operations/operations/health.graphql").write_text("query Health { ok: health }")
+    (app / "profile/operations/z_broken.graphql").write_text("query ZBroken { missing }")
+    for action in ("check", "generate"):
+        cli.call(app, action, status=2, readonly=app, expect=("shop", "z_broken.graphql:1:", "UNKNOWN_FIELD"))
+    config.unlink()
+    for fixture in ("profile", "operations"):
+        shutil.rmtree(app / fixture)
+    shutil.rmtree(root / ".blood")
+    require(not offline_lock(root), f"Last good consumer {mode}: unexpected external dependencies")
+    run(root, "blood", "check")
+    for name in ("named", "mutation"):
+        required_suite(root, f"Last good {name}", mode, f"sample.{name} example", 1)
+    require(lock.read_bytes() == original, f"Last good consumer {mode}: lockfile changed")
+
+
+def verify_cli(dest, direct=None, operations=None):
     copy_workspace(dest)
     shutil.copytree(ROOT / ".blood/pkgs", dest / ".blood/pkgs")
     run(dest, "blood", "check")
     for mode in ("debug", "release"):
-        required_suite(dest, "CLI inventory", mode, "blood_gql.cli ", 3)
+        required_suite(dest, "CLI inventory", mode, "blood_gql.cli ", 4)
         exe = dest / f"blood-gql-{mode}"
         build_cli(dest, exe, mode)
         runner = Runner(exe)
@@ -283,9 +361,11 @@ def verify_cli(dest, direct=None):
         diagnostic_checks(runner, dest / mode / "diagnostics")
         documented_examples(runner, dest / mode / "examples")
         nested_package(runner, dest / mode / "nested", mode)
+        operation_checks(runner, dest / mode / "operations", operations)
+        last_good_operations(runner, dest / mode / "last-good", mode)
         if direct:
             direct_parity(runner, dest / mode / "parity", direct)
-        process_count("CLI", mode, runner.count, 81 if direct else 69)
+        process_count("CLI", mode, runner.count, 109 if direct else 97)
 
 
 if __name__ == "__main__":

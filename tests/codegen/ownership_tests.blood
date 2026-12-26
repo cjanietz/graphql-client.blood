@@ -6,7 +6,7 @@ priv fn observation(ok: bool) -> Result<graphql_client_codegen.Generation, graph
     }
     let inputs = graphql_client_codegen.Sources { schema: .Sdl([move source]) }
     let target = graphql_client_codegen.Target { name: "shop", ns: "app.shop", mode: .Dsl }
-    graphql_client_codegen.generate(target, inputs)
+    graphql_client_codegen.generate_shared(target, inputs)
 }
 
 test "owned codegen values" {
@@ -20,6 +20,21 @@ test "owned codegen callback" {
     target.scalars.insert("Date",.Opaque)
     let s = graphql_client_codegen.Sources { schema: .Sdl([.{ name: "api",
         text: "scalar Date type Query { time(at: Date = \"today\"): Date }" }]) }
-    assert graphql_client_codegen.generate(target,s).is_err()
-    assert graphql_client_codegen.generate_with(target,s,|k,v| { k == "Date" && v.value == "today" }).is_ok()
+    assert graphql_client_codegen.generate_shared(target,s).is_err()
+    assert graphql_client_codegen.generate_shared_with(target,s,|k,v| { k == "Date" && v.value == "today" }).is_ok()
+}
+
+test "owned codegen scope is distinct from reachability mode" {
+    let target = graphql_client_codegen.Target { name: "shop", ns: "sample.shop", mode: .Operations }
+    let inputs = graphql_client_codegen.Sources { schema: .Sdl([.{ name: "schema", text: "type Query { id: ID }" }]),
+        documents: [.{ name: "query", text: "query Id { id }" }] }
+    let .Ok(g) = graphql_client_codegen.generate(target,inputs) else { assert false; return }
+    assert g.files.len() == 2 && g.files[0].path == "operations/id.blood"
+    for mode in [graphql_client_codegen.Mode.Operations,.Both,.Dsl] {
+        target.mode = mode
+        if mode == .Dsl { inputs.documents = [] }
+        assert graphql_client_codegen.generate_shared(target,inputs) is .Ok(output) && output.files.len() == 1
+        if mode == .Operations { continue }
+        assert graphql_client_codegen.generate(target,inputs) is .Err(e) && e.issues[0].code == "UNAVAILABLE_EMITTER"
+    }
 }

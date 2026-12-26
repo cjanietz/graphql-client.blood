@@ -14,6 +14,7 @@ struct Dependencies {
     variables: Vec<Use> = []
     results: Vec<Use> = []
     fragments: Vec<str> = []
+    client: Executable = .{}
 }
 
 struct Analysis {
@@ -118,7 +119,26 @@ fn allowance(total: u64, count: u64, i: u64) -> u64 {
     if i < total % count { unit + 1 } else { unit }
 }
 
-priv fn operations(t: Target, move schema: graphql.schema.SchemaView, index: graphql.DocumentIndex,
+// Keep occurrence order and fragment spelling independent of response grouping.
+fn finalize_document(input: graphql.print.Input, name: str, share: u64, mut bytes_left: u64,
+                     mut unit: Executable, mut log: Log) fails { Stop } {
+    let options = graphql.print.Options {
+        max_bytes: bytes_left, max_depth: 64, max_spreads: share, max_issues: log.limit
+    }
+    unit.printer = graphql.print.format_version()
+    match move graphql.print.operation(input,.Named(name),options) {
+        .Ok(text) => {
+            bytes_left -= text.len()
+            unit.document = move text
+        },
+        .Err(report) => {
+            log.import_errors("print $name",report)
+            fail Stop {}
+        }
+    }
+}
+
+priv fn operations(t: Target, sources: Sources, full: bool, move schema: graphql.schema.SchemaView, index: graphql.DocumentIndex,
                    checker: |str, graphql.Node| -> bool, mut log: Log) -> Vec<Dependencies> fails { Stop } {
     let limits = t.limits
     let opts = graphql.validate.Options {
@@ -132,16 +152,31 @@ priv fn operations(t: Target, move schema: graphql.schema.SchemaView, index: gra
     document_notices(t, doc, mut log)
     if log.failed { fail Stop {} }
     let result: Vec<Dependencies> = []
+    let bytes_left = limits.output_bytes
     for i in 0..doc.operation_count() {
         let .Some(header) = graphql.analyze.operation_at(doc, i) else { fail Stop {} }
         let .Some(label) = header.name() else { fail Stop {} }
         let name = label.to_owned()
         let share = allowance(limits.work, doc.operation_count(), i)
+        let initial = if full { allowance(share,2,0) } else { share }
         let options = graphql.analyze.Options {
-            max_work: share, max_spreads: share, max_records: share, max_issues: limits.issues
+            max_work: initial, max_spreads: initial, max_records: initial, max_issues: limits.issues
         }
         match move graphql.analyze.operation(doc, .Named(name.clone()), options) {
-            .Ok(plan) => result.push(dependencies(plan, name)),
+            .Ok(plan) => {
+                let item = dependencies(plan,name)
+                if full {
+                    item.client = retain_plan(plan,schema,initial,mut log)?
+                    let edits = tag_edits(t,sources,item.client,mut log)?
+                    if edits.fields.is_empty() {
+                        finalize_document(.Indexed(index),name,share,mut bytes_left,mut item.client,mut log)?
+                    } else {
+                        let revised = transformed(t,plan,schema,item.client,edits,checker,share-initial,mut bytes_left,mut log)?
+                        item.client = move revised
+                    }
+                }
+                result.push(move item)
+            },
             .Err(report) => {
                 log.import_errors("analyze $name", report)
                 fail Stop {}
@@ -151,15 +186,20 @@ priv fn operations(t: Target, move schema: graphql.schema.SchemaView, index: gra
     result
 }
 
-fn analyze(t: Target, sources: Sources, supplied_checker: bool, checker: |str, graphql.Node| -> bool,
+fn analyze_for(t: Target, sources: Sources, full: bool, supplied_checker: bool, checker: |str, graphql.Node| -> bool,
            mut log: Log) -> Analysis fails { Stop } {
     check_inputs(t, sources, supplied_checker, mut log)?
     let schema = load_schema(t, sources.schema, checker, mut log)?
     let items: Vec<Dependencies> = []
     if t.mode != .Dsl {
         let index = index_files(t, sources.documents, mut log)?
-        items = operations(t, schema.view(), index, checker, mut log)?
+        items = operations(t,sources,full,schema.view(),index,checker,mut log)?
     }
     if log.failed { fail Stop {} }
     Analysis { schema: move schema, operations: move items }
+}
+
+fn analyze(t: Target, sources: Sources, supplied_checker: bool, checker: |str, graphql.Node| -> bool,
+           mut log: Log) -> Analysis fails { Stop } {
+    analyze_for(t,sources,false,supplied_checker,checker,mut log)?
 }

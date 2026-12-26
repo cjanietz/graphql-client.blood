@@ -1,0 +1,7 @@
+query Auto {
+  pets {
+    ... on Cat { sound: meow }
+    ... on Dog { sound: bark }
+  }
+  future { code }
+}

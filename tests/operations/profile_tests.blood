@@ -1,0 +1,108 @@
+namespace sample
+
+test "operation consumer selected nested Profile records" {
+    let v = shop.ProfileVariables { id: "42", first: 3 }
+    let post = shop.ProfileUserPostsItem { title: "hello" }
+    let data = shop.ProfileData { user: .Some(.{ name: "Ada", label: .None, posts: [move post] }) }
+    let .Some(u) = data.user else { assert false; return }
+    assert v.id == "42" && v.first == 3 && u.name == "Ada" && u.label.is_none() && u.posts[0].title == "hello"
+}
+
+priv fn expect_ada(data: shop.ProfileData) needs { std.test.Asserts } {
+    let .Some(u) = data.user else { assert false; return }
+    assert u.name == "Ada" && u.label.is_none() && u.posts.len() == 1 && u.posts[0].title == "hello"
+}
+
+test "operation consumer Profile reader handles nulls and empty lists" {
+    let reader = shop.ProfileReader {}
+    assert reader.expected() == "Query!"
+    let ada = std.json.Value.parse("{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":\"hello\"}]}}")?
+    expect_ada(reader.read(ada)?)
+    let empty = std.json.Value.parse("{\"user\":{\"name\":\"Ada\",\"label\":\"A\",\"posts\":[]}}")?
+    let data = reader.read(empty)?
+    assert data.user is .Some(u) && u.label == .Some("A") && u.posts.is_empty()
+    assert reader.read(std.json.Value.parse("{\"user\":null}")?)?.user.is_none()
+}
+
+test "operation consumer Profile reader preserves missing alias, null item and numeric title" {
+    let reader = shop.ProfileReader {}
+    let missing = std.json.Value.parse("{\"user\":{\"name\":\"Ada\",\"nickname\":null,\"posts\":[]}}")?
+    let .Err(a) = try reader.read(missing) else { assert false; return }
+    assert a.path == [.Key("user"),.Key("label")] && a.expected == "String" && a.actual.is_none()
+    let item = std.json.Value.parse("{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[null]}}")?
+    let .Err(b) = try reader.read(item) else { assert false; return }
+    assert b.path == [.Key("user"),.Key("posts"),.Index(0)] && b.expected == "Post!" && b.actual == .Some(.Null)
+    let title = std.json.Value.parse("{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":1}]}}")?
+    let .Err(c) = try reader.read(title) else { assert false; return }
+    assert c.path == [.Key("user"),.Key("posts"),.Index(0),.Key("title")] && c.expected == "String!" && c.actual == .Some(.Number)
+}
+
+priv fn ada_reply() -> graphql_client.RawReply {
+    graphql_client.RawReply.json("{\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":\"hello\"}]}}}")
+}
+
+test "operation consumer typed Profile factory needs no transport" {
+    let op = shop.profile(.{ id: "42", first: 3 })?
+    assert op.request().name() == "Profile" && op.request().kind() == .Query
+    let standalone = graphql_client.decode_response(op,ada_reply())?
+    expect_ada(graphql_client.require_data(standalone)?)
+    provide { graphql_client.Recording([.Ok(ada_reply())]) } {
+        let reply = graphql_client.execute(op)?
+        expect_ada(graphql_client.require_data(reply)?)
+        assert graphql_client.RecordingLog.request_count() == 1
+    }
+}
+
+test "operation consumer recorded bindings cannot change Profile document bytes" {
+    let expected = std.json.Value.parse(EXPECTED_REQUEST)?
+    for (id,first) in [("42",3i32),("a\"b\\λ",5i32)] {
+        let op = shop.profile(.{ id: id.clone(), first })?
+        provide { graphql_client.Recording([.Ok(ada_reply())]) } {
+            let _ = graphql_client.execute(op)?
+            let sent = graphql_client.RecordingLog.requests()
+            assert sent.len() == 1 && sent[0].document().len() == 111
+            assert std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(sent[0].document()))) == EXPECTED_DIGEST
+            let body = std.json.Value.parse(sent[0].body())?
+            if first == 3 { assert body == expected }
+            assert body.len() == 3 && body.get("query")? == expected.get("query")?
+            assert body.get("operationName")? == expected.get("operationName")?
+            let vars = body.get("variables")?
+            assert vars.len() == 2 && vars.get("id")?.as_str() == .Some(id.clone())
+            assert vars.get("first")?.as_i64() == .Some(first.to_i64())
+        }
+    }
+}
+
+test "operation consumer ProfileWithFragment shares wire values and selected fields" {
+    let op = shop.profile_with_fragment(.{ id: "42", first: 3 })?
+    assert op.request().variables() == std.json.Value.parse("{\"id\":\"42\",\"first\":3}")?
+    let reply = graphql_client.decode_response(op,ada_reply())?
+    let data = graphql_client.require_data(reply)?
+    let .Some(u) = data.user else { assert false; return }
+    assert u.name == "Ada" && u.label.is_none() && u.posts.len() == 1 && u.posts[0].title == "hello"
+}
+
+test "operation consumer options count the escaped request bytes before dispatch" {
+    let v = shop.ProfileVariables { id: "x\"λ\\x", first: 3 }
+    let ext = std.json.Value.parse("{\"trace\":\"t\\\"λ\"}")?
+    let ordinary = shop.profile(v)?
+    let sized = shop.profile_with_options(v,.{},.Some(ext.clone()))?
+    let limit = sized.request().body().len()
+    let op = shop.profile_with_options(v,.{ request_bytes: limit },.Some(ext.clone()))?
+    assert ordinary.request().document() == op.request().document() && ordinary.request().extensions().is_none()
+    assert op.request().body() == sized.request().body() && op.request().limits().request_bytes == limit
+    let body = std.json.Value.parse(op.request().body())?
+    assert body.len() == 4 && body.get("extensions")? == ext && body.get("variables")? == ordinary.request().variables()
+    assert body.get("query")?.as_str() == .Some(ordinary.request().document().to_owned())
+    assert body.get("operationName")?.as_str() == .Some("Profile")
+    provide { graphql_client.Recording([.Ok(ada_reply())]) } {
+        let rejected = try {
+            let bad = shop.profile_with_options(v,.{ request_bytes: limit - 1 },.Some(ext.clone()))?
+            let _ = graphql_client.execute(bad)?
+            false
+        } catch { graphql_client.Error.Limit(reason) => reason == .RequestBytes, _ => ? }
+        assert rejected && graphql_client.RecordingLog.request_count() == 0
+        let _ = graphql_client.execute(op)?
+        assert graphql_client.RecordingLog.request_count() == 1
+    }
+}

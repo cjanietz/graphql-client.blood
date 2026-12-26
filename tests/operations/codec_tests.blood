@@ -1,0 +1,10 @@
+namespace sample.fields
+
+test "codec example generated Save with local input and output types" {
+    let op = save(.{ patch: .{ id: "42", at: .Value(.{ epoch: 7 }) } })?
+    let vars = op.request().variables()
+    assert vars.get("patch")?.get("at")?.as_str() == .Some("d:7")
+    let body = "{\"data\":{\"save\":{\"id\":\"42\",\"at\":\"d:8\",\"count\":0,\"rate\":1,\"active\":true,\"title\":\"ok\"}}}"
+    let reply = graphql_client.decode_response(op,graphql_client.RawReply.json(body))?
+    assert graphql_client.require_data(reply)?.save.at is .Some(date) && date.label == "d:8"
+}

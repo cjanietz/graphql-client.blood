@@ -1,14 +1,20 @@
 namespace graphql_client_codegen
 
-priv fn produce(t: Target, sources: Sources, supplied: bool, checker: |str, graphql.Node| -> bool)
+priv fn produce(t: Target, sources: Sources, full: bool, supplied: bool, checker: |str, graphql.Node| -> bool)
     -> Result<Generation, Report> {
     let log = Log { name: t.name.clone(), limit: t.limits.issues }
+    if full && t.mode != .Operations {
+        log.issue("mode","UNAVAILABLE_EMITTER","Full emitter unavailable. Use generate_shared for shared types.",.{})
+        return .Err(log.finish())
+    }
     try {
-        let a = analyze(t,sources,supplied,checker,mut log)?
+        let a = analyze_for(t,sources,full,supplied,checker,mut log)?
         let plan = reachable(t,sources,a,mut log)?
-        allocate(t,mut plan)
+        let symbols = allocate(t,mut plan)
+        if full { name_operations(mut a.operations,mut symbols) }
         layout(mut plan)
         let files = render(t,plan)?
+        if full { render_operations(t,plan,a.operations,mut files,mut log)? }
         .Ok(.{ files: move files, notices: log.finish() })
     } catch {
         Stop {} => .Err(log.finish()),
@@ -19,13 +25,23 @@ priv fn produce(t: Target, sources: Sources, supplied: bool, checker: |str, grap
     }
 }
 
-/// Generate only shared Blood types and conversions from caller-owned buffers.
+/// Generate all named operations and their shared types and conversions.
 pub fn generate(target: Target, sources: Sources) -> Result<Generation, Report> {
-    produce(target,sources,false,|_, _| { false })
+    produce(target,sources,true,false,|_, _| { false })
 }
 
 /// The checker is borrowed synchronously for schema and operation literals.
 pub fn generate_with(target: Target, sources: Sources, checker: |str, graphql.Node| -> bool)
     -> Result<Generation, Report> {
-    produce(target,sources,true,checker)
+    produce(target,sources,true,true,checker)
+}
+
+/// Shared generation is available for every reachability mode.
+pub fn generate_shared(target: Target, sources: Sources) -> Result<Generation, Report> {
+    produce(target,sources,false,false,|_, _| { false })
+}
+
+pub fn generate_shared_with(target: Target, sources: Sources, checker: |str, graphql.Node| -> bool)
+    -> Result<Generation, Report> {
+    produce(target,sources,false,true,checker)
 }

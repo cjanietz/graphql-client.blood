@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "targets": [
+    {
+      "name": "shop",
+      "namespace": "sample.shop",
+      "mode": "operations",
+      "schema": ["profile/schema/*.graphqls"],
+      "documents": ["profile/operations/**/*.graphql"],
+      "out": "generated/shop"
+    },
+    {
+      "name": "edits",
+      "namespace": "sample.edits",
+      "mode": "operations",
+      "schema": ["operations/schema/*.graphqls"],
+      "documents": ["operations/operations/**/*.graphql"],
+      "out": "generated/edits"
+    }
+  ]
+}

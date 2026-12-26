@@ -22,15 +22,17 @@ def configurations():
     return examples
 
 
-def fixture_sources():
+def fixture_sources(fixtures=("codegen", "profile")):
     """Embed the exact fixture bytes. The Blood generator runs without Fs."""
     functions = ["namespace graphql_client_codegen"]
-    for fixture in ("codegen", "profile"):
+    for fixture in fixtures:
         root = ROOT / "tests/fixtures" / fixture
         for role, pattern in [("sdl", "schema/*.graphqls"), ("docs", "operations/**/*.graphql")]:
             items = [f'.{{ name: "{p.relative_to(root)}", text: {literal(p.read_text())} }}'
                      for p in sorted(root.glob(pattern))]
             functions.append(f'fn {fixture}_{role}() -> Vec<Source> {{ [{", ".join(items)}] }}')
+        if not (root / "schema/introspection.json").is_file():
+            continue
         snapshot = (root / "schema/introspection.json").read_text()
         functions.append(f'fn {fixture}_json() -> Source {{ .{{ name: "schema.json", text: {literal(snapshot)} }} }}')
     return "\n\n".join(functions) + "\n"
@@ -68,7 +70,7 @@ def verify_codegen(dest):
     check_and_lint(dest, "Codegen caller")
     for mode in ("debug", "release"):
         required_suite(dest, "Generator", mode, "graphql_client_codegen.codegen ", 27)
-        required_suite(dest, "Codegen caller", mode, "codegen_checks.", 5)
+        required_suite(dest, "Codegen caller", mode, "codegen_checks.", 6)
         required_suite(dest, "Generated sources", mode, "codegen_export.", 1)
         check_exports(dest / "direct")
     verify_generated(dest, dest / "direct")

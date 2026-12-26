@@ -1,0 +1,72 @@
+namespace graphql_client_codegen
+
+// Compose the reader from the leaf outwards, in exactly the same order as
+// the result type. Each runtime wrapper contributes its own diagnostic path.
+priv fn reader_expression(unit: Executable, f: Selected) -> str {
+    let m = f.member
+    let init = if unit.flags.is_empty() { "{}" } else { "{ flags: reader.flags }" }
+    let expr = if f.child is .Some(id) { "${unit.models[id].reader} $init" }
+               else if unit.leaf_ids.lookup(m.named_type) is .Some(id) { "${unit.leaves[id].reader} {}" }
+               else { "graphql_client.${spelling(m.named_type,true)}Reader {}" }
+    let i = m.items.len()
+    while i > 0 {
+        i -= 1
+        if m.items[i] { expr = "graphql_client.nullable($expr)" }
+        expr = "graphql_client.list($expr)"
+    }
+    if m.nullable { expr = "graphql_client.nullable($expr)" }
+    move expr
+}
+
+priv fn reader_start(reader: str, data: str, wire: str, flags: str, mut b: Buffer) fails { OutputLimit } {
+    let members = if flags.is_empty() { "" } else { " priv flags: $flags " }
+    b.put("\npub struct $reader {$members}\n")?
+    b.put("\nimpl graphql_client.Reader<$data> for $reader {\n")?
+    b.put("    fn expected(reader: Self) -> str { ${quote("$wire!")} }\n")?
+    b.put("    fn read(reader: Self, data: std.json.Value) -> $data fails { graphql_client.DecodeError } {\n")?
+}
+
+fn emit_readers(plan: Plan, unit: Executable, mut b: Buffer) fails { OutputLimit } {
+    if !unit.flags.is_empty() {
+        b.put("\n@derive(Copy)\nstruct ${unit.flags} {\n")?
+        for i in 0..unit.predicates.nodes.len() { b.put("    g${i+2}: bool\n")? }
+        b.put("}\n")?
+    }
+    for leaf in unit.leaves {
+        let out = plan.find(leaf.wire).output
+        reader_start(leaf.reader,out.name,leaf.wire,"",mut b)?
+        b.put("        let .Ok(value) = try ${out.adapter}(data) else { fail graphql_client.mismatch(reader.expected(),data) }\n")?
+        b.put("        move value\n    }\n}\n")?
+    }
+    for model in unit.models {
+        reader_start(model.reader,model.name,model.wire,unit.flags,mut b)?
+        b.put("        if !data.is_object() { fail graphql_client.mismatch(reader.expected(), data) }\n")?
+        if model.fallback is .Some(id) {
+            let init = if unit.flags.is_empty() { "{}" } else { "{ flags: reader.flags }" }
+            b.put("        let tag: str = graphql_client.field(data, ${quote(model.tag)}, graphql_client.StringReader {})?\n")?
+            b.put("        match tag {\n")?
+            for v in model.variants {
+                let reader = unit.models[v.model].reader
+                b.put("            ${quote(v.wire)} => .${v.name}($reader $init.read(data)?),\n")?
+            }
+            let reader = unit.models[id].reader
+            b.put("            _ => .Unknown { type_name: tag.clone(), common: $reader $init.read(data)? }\n")?
+            b.put("        }\n    }\n}\n")?
+            continue
+        }
+        b.put("        .{\n")?
+        for i in 0..model.fields.len() {
+            let f = model.fields[i]
+            let key = quote(f.member.wire)
+            let expr = reader_expression(unit,f)
+            let comma = if i+1 == model.fields.len() { "" } else { "," }
+            if f.guard == 1 {
+                b.put("            ${f.member.name}: graphql_client.field(data, $key, $expr)?$comma\n")?
+            } else {
+                let active = if f.guard == 0 { "false" } else { "reader.flags.g${f.guard}" }
+                b.put("            ${f.member.name}: graphql_client.conditional(data, $key, $active, $expr)?$comma\n")?
+            }
+        }
+        b.put("        }\n    }\n}\n")?
+    }
+}

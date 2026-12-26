@@ -1,0 +1,7 @@
+input Patch {
+  id: ID!
+  nickname: String
+  notify: Boolean! = true
+  count: Int
+  tags: [String!]
+}

@@ -194,7 +194,7 @@ fn check_target(t: Target, path: str) fails { Diagnostic } {
 priv fn selection(obj: std.json.Value, path: str) -> Selection fails { Diagnostic } {
     let name = required_text(obj, "name", "", path)?
     keys_allowed(obj, ["name","namespace","schema","documents","out","mode","snapshotMode",
-                      "scalars","allowUncheckedLiterals","limits"], name, path)?
+                      "scalars","allowUncheckedLiterals","limits","discriminator"], name, path)?
     let mode: Mode = match required_text(obj, "mode", name, path)? {
         "operations" => .Operations,
         "dsl" => .Dsl,
@@ -202,6 +202,14 @@ priv fn selection(obj: std.json.Value, path: str) -> Selection fails { Diagnosti
         _ => fail invalid(name, "$path/mode", "MODE", "Expected operations, dsl or both")
     }
     let compatible = false
+    let discriminator = Discriminator.Auto
+    if obj.get_view("discriminator").is_some() {
+        discriminator = match required_text(obj,"discriminator",name,path)? {
+            "auto" => .Auto,
+            "preserve" => .Preserve,
+            _ => fail invalid(name,"$path/discriminator","DISCRIMINATOR","Expected auto or preserve")
+        }
+    }
     if obj.get_view("snapshotMode").is_some() {
         compatible = match required_text(obj, "snapshotMode", name, path)? {
             "strict" => false,
@@ -230,7 +238,7 @@ priv fn selection(obj: std.json.Value, path: str) -> Selection fails { Diagnosti
     }
     let target = Target {
         name: name.clone(), mode: mode, ns: required_text(obj, "namespace", name, path)?,
-        compatible: compatible, scalars: read_scalars(obj, name, "$path/scalars")?,
+        compatible: compatible, discriminator: discriminator, scalars: read_scalars(obj, name, "$path/scalars")?,
         allow_unchecked_literals: strings(obj, "allowUncheckedLiterals", name, path)?,
         limits: read_limits(obj, name, "$path/limits")?
     }

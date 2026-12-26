@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 
 from checks import ROOT, check_and_lint, require, run
 from cli import CONFIG, INVENTORY, SHARED, Runner, build_cli, configure, process_count, project, state, target
+from operation_publication import conflicts, operation_drift, operation_rollback, promotion
 from workspace import copy_workspace
 
 
@@ -209,7 +210,11 @@ def verify_publication(dest, executables=None):
         ownership(cli, dest / mode / "ownership")
         rollback(cli, fault, dest / mode / "rollback")
         recheck_and_cleanup(cli, fault, dest / mode / "edit")
-        process_count("Publication", mode, cli.count + fault.count, 73)
+        promotion(cli, dest / mode / "promotion")
+        operation_drift(cli, dest / mode / "operation-drift")
+        conflicts(cli, dest / mode / "conflicts")
+        operation_rollback(cli, fault, dest / mode / "operation-rollback")
+        process_count("Publication", mode, cli.count + fault.count, 145)
 
 
 if __name__ == "__main__":

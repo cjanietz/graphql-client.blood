@@ -62,7 +62,7 @@ test "codegen plan large recursive component stays finite" {
         let next = (i+1) % 1024
         schema.push("input Node$i { next: Node$next children: [Node$i!] }\n")
     }
-    let .Ok(g) = generate(target_for(.Dsl),buffers(schema,"")) else { assert false; return }
+    let .Ok(g) = generate_shared(target_for(.Dsl),buffers(schema,"")) else { assert false; return }
     assert g.files.len() == 3 && g.files[1].path == "inputs.blood"
     let text = g.files[1].text
     assert text.count("pub struct Node") == 1024 && text.count("Input<Box<Node") == 1024

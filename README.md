@@ -1,14 +1,26 @@
 # GraphQL Client for Blood
 
-A Blood client for typed GraphQL queries and mutations. Generate shared inputs,
-enums and scalar conversions from checked-in operations or the whole schema.
+A Blood client for typed GraphQL queries and mutations. Generate a factory,
+variables, selected result records and a reader for each named operation.
+The application needs only `graphql_client` and its configured scalar codecs.
 
-## Milestone 3 · Shared generation
+## Milestone 4 · Named operations
 
 The [offline generator](pkg/codegen/README.md) accepts split SDL or one saved
-introspection result. Choose `operations` for types used by checked queries and
-mutations, `dsl` for the application schema, or `both` for schema coverage with
-operation validation and stable operation-facing names.
+introspection result. It validates all operations and fragments together, then
+prints each query or mutation with just the fragments it uses.
+
+```blood
+let op = shop.profile(.{ id: "42", first: 3 })?
+let response = graphql_client.execute(op)?
+let data = graphql_client.require_data(response)?
+```
+
+The [Profile example](examples/named.blood.example) exposes `user.label` for
+the alias `label: nickname`. The [UpdateUser example](examples/mutation.blood.example)
+clears a nickname while explicitly sending a blank note and a false flag.
+The compiler checks required variables and selected fields. Generated readers
+distinguish skipped selections, null values and malformed replies.
 
 Build the [command](cmd/blood-gql/README.md) from the workspace root.
 
@@ -18,25 +30,33 @@ blood check
 blood --frozen build blood_gql.main --release -o /tmp/blood-gql
 ```
 
-In the directory containing your [version 1 configuration](pkg/codegen/README.md#version-1-configuration),
-generate the `shop` target and check all configured targets.
+Run the [example configuration](examples/graphql-client.json) in a disposable
+project, or use these same commands in your own [configured project](pkg/codegen/README.md#version-1-configuration).
 
 ```sh
-/tmp/blood-gql generate --shared-only --config graphql-client.json --target shop
-/tmp/blood-gql check --shared-only
+project=$(mktemp -d)
+cp examples/graphql-client.json "$project/"
+cp -R tests/fixtures/profile tests/fixtures/operations "$project/"
+/tmp/blood-gql generate --config "$project/graphql-client.json"
+/tmp/blood-gql check --config "$project/graphql-client.json"
+python3 -B tests/consumers.py
 ```
 
 `check` is read-only and returns 1 for drift or 2 for an error. Review and
-commit the generated sources with their ownership inventory. Generated code
-depends only on the runtime and your configured scalar functions. Shared output
-is the available scope in M3. Operation factories, response models and typed
-DSL selectors are planned separately.
+commit the generated sources with their ownership inventory. Filter by
+`--target shop` or `--target edits`. The final command runs both examples
+in a fresh Git consumer with a recording transport. The optional
+`--shared-only` flag generates shared conversions for `operations`, `dsl`
+or `both`. The schema-wide DSL emitter remains planned.
 
 ## Runtime
 
 The [public runtime](pkg/runtime/README.md) runs named queries and mutations with any application-supplied transport. It encodes a checked request, sends once and decodes typed data alongside GraphQL errors. Applications with an existing networking stack can call `encode_request` and `decode_response` separately. The runtime has no package dependencies or host grants.
 
-Two handwritten examples exercise the same API. The [named operation](examples/named.blood.example) embeds a finalized query and returns `ProfileData`. The [typed projection](examples/projection.blood.example) builds and validates a detached selection against the schema and returns `Option<(str, Option<str>, Vec<str>)>`. Both use the same call pattern.
+The generated [named operation](examples/named.blood.example) returns `shop.ProfileData`.
+The independent [typed projection](examples/projection.blood.example) builds and validates
+a detached selection against the schema and returns `Option<(str, Option<str>, Vec<str>)>`.
+Both use the same call pattern.
 
 ```blood
 provide { graphql_client.Recording([.Ok(move reply)]) } {
@@ -63,6 +83,9 @@ Use Blood 0.0.20. See [Contributing](CONTRIBUTING.md) for the toolchain and depe
 sh tests/verify.sh
 ```
 
-Verification compiles shared sources in a runtime-only Git consumer and checks CLI drift, ownership and recovery. An isolated server executes the recorded Profile requests, and both typed consumers read the replies. Git installation checks run outside the workspace. No running endpoint or adjacent source repositories are required.
+Verification compiles full and shared output in runtime-only Git consumers and
+checks CLI drift, promotion, ownership and rollback. An isolated server executes
+the recorded Profile requests, and both typed consumers read the replies.
+No running endpoint or adjacent source repositories are required.
 
 The test fixtures adapt examples from [graphql.blood](https://github.com/cjanietz/graphql.blood) and [graphql-server.blood](https://github.com/cjanietz/graphql-server.blood). See [LICENSE](LICENSE) for their MIT notice.

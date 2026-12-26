@@ -1,0 +1,80 @@
+namespace graphql_client_codegen
+
+priv fn name_model(prefix: str, root: bool, mut m: Model, mut symbols: Symbols) {
+    let base = "$prefix${m.suffix}"
+    let preferred = if root { "${base}Data" } else { base.clone() }
+    m.name = symbols.take(preferred,m.path,"model")
+    m.reader = symbols.take("${base}Reader",m.path,"reader")
+    let cases = Symbols {}
+    cases.assigned.insert("Unknown",true)
+    for i in 0..m.variants.len() {
+        let wire = m.variants[i].wire
+        let name = cases.take(spelling(wire,true),"${m.path}<$wire>","case")
+        m.variants[i].name = move name
+    }
+    let members = Symbols {}
+    for i in 0..m.fields.len() {
+        let key = m.fields[i].member.wire
+        let name = members.take(spelling(key,false),"${m.path}.$key","response")
+        m.fields[i].member.name = move name
+    }
+}
+
+priv fn name_operation(name: str, mut unit: Executable, mut symbols: Symbols, mut paths: Symbols) {
+    let prefix = spelling(name,true)
+    let base = spelling(name,false)
+    unit.factory = symbols.take(base,name,"factory")
+    unit.companion = symbols.take("${base}_with_options",name,"options")
+    // Basenames are lowercase ASCII. Leave room for the extension, temporary
+    // suffixes and disambiguation on filesystems with 255-byte components.
+    let stem = if base.len() > 128 {
+        "op_${std.enc.hex_32(std.hash.blake3(std.bytes.of_str(name)))}"
+    } else { base.clone() }
+    unit.file = "operations/${paths.take(stem,name,"file")}.blood"
+    if !unit.bindings.is_empty() { unit.variables = symbols.take("${prefix}Variables",name,"variables") }
+    if !unit.predicates.nodes.is_empty() { unit.flags = symbols.take("${prefix}Flags",name,"flags") }
+    let members = Symbols {}
+    for i in 0..unit.bindings.len() {
+        let key = unit.bindings[i].member.wire
+        let local = members.take(spelling(key,false),"$name.$key","variable")
+        unit.bindings[i].member.name = move local
+    }
+    for i in 0..unit.models.len() {
+        name_model(prefix,i == 0,mut unit.models[i],mut symbols)
+        for f in unit.models[i].fields {
+            let wire = f.member.named_type
+            if f.child.is_some() || builtin(wire).is_some() || unit.leaf_ids.contains(wire) { continue }
+            let reader = symbols.take("$prefix${spelling(wire,true)}Reader","$name.$wire","leaf")
+            unit.leaf_ids.insert(wire.clone(),unit.leaves.len())
+            unit.leaves.push(.{ wire: wire.clone(), reader: move reader })
+        }
+    }
+}
+
+priv fn path_symbols() -> Symbols {
+    let paths = Symbols {}
+    for key in ["package","workspace","con","prn","aux","nul"] { paths.assigned.insert(key.clone(),true) }
+    for i in 1..10 {
+        paths.assigned.insert("com$i",true)
+        paths.assigned.insert("lpt$i",true)
+    }
+    move paths
+}
+
+/// Inventory paths must agree with the operation basename allocator.
+pub fn operation_path(path: str) -> bool {
+    let file = path.strip_prefix("operations/") ?? return false
+    let stem = file.strip_suffix(".blood") ?? return false
+    !stem.is_empty() && file.len() <= 255 && std.text.is_ascii_lower(stem.byte(0))
+        && is_name(stem) && stem == stem.lower() && !reserved(stem) && !path_symbols().assigned.contains(stem)
+}
+
+fn name_operations(mut ops: Vec<Dependencies>, mut symbols: Symbols) {
+    let paths = path_symbols()
+    for key in ["graphql_client","std"] { symbols.assigned.insert(key.clone(),true) }
+    ops.sort_by { a, b => a.name.cmp(b.name) }
+    for i in 0..ops.len() {
+        let name = ops[i].name.clone()
+        name_operation(name,mut ops[i].client,mut symbols,mut paths)
+    }
+}

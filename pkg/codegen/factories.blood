@@ -1,0 +1,73 @@
+namespace graphql_client_codegen
+
+priv fn operand(id: u64) -> str {
+    if id == 0 { "false" } else if id == 1 { "true" } else { "g$id" }
+}
+
+priv fn emit_conditions(unit: Executable, mut b: Buffer) fails { OutputLimit } {
+    let bindings = Map.new<str,u64>()
+    for i in 0..unit.bindings.len() {
+        let v = unit.bindings[i]
+        let m = v.member
+        bindings.insert(m.wire.clone(),i)
+        // Even a folded condition still requires valid directive arguments.
+        if v.condition && m.nullable {
+            b.put("    if value.${m.name} is .Null {\n")?
+            b.put("        fail graphql_client.Error.InvalidRequest { reason: .UnexpectedNull, path: [.Key(${quote(m.wire)})] }\n    }\n")?
+        }
+    }
+    if unit.flags.is_empty() { return }
+    let nodes = unit.predicates.nodes
+    for i in 0..nodes.len() {
+        let node = nodes[i]
+        let expression = match node.kind {
+            .True => "true", .False => "false",
+            .Variable => {
+                let .Some(id) = bindings.lookup(node.variable) else { assert false; return }
+                let v = unit.bindings[id]
+                let key = "value.${v.member.name}"
+                if v.member.required { key.clone() } else {
+                    let default = if v.default_value is .Some(n) && n.value == "true" { "true" } else { "false" }
+                    "if $key is .Value(x) { x } else { $default }"
+                }
+            },
+            .Not => "!${operand(node.a)}",
+            .And => "${operand(node.a)} && ${operand(node.b)}",
+            .Or => "${operand(node.a)} || ${operand(node.b)}"
+        }
+        b.put("    let g${i+2} = $expression\n")?
+    }
+    b.put("    let flags = ${unit.flags} {\n")?
+    for i in 0..nodes.len() {
+        let comma = if i+1 == nodes.len() { "" } else { "," }
+        b.put("        g${i+2}$comma\n")?
+    }
+    b.put("    }\n")?
+}
+
+fn emit_factory(plan: Plan, name: str, unit: Executable, mut b: Buffer) fails { OutputLimit } {
+    let root = unit.models[0]
+    let result = "graphql_client.Operation<${root.name}, ${root.reader}>"
+    let has_variables = !unit.bindings.is_empty()
+    let inputs = if has_variables { "value: ${unit.variables}" } else { "" }
+    let params = if has_variables { "$inputs, " } else { "" }
+    let args = if has_variables { "value, " } else { "" }
+    let errors = if has_variables { "ConversionError, graphql_client.Error" } else { "graphql_client.Error" }
+    let signature = "-> $result fails { $errors }"
+    b.put("\npub fn ${unit.factory}($inputs) $signature {\n")?
+    b.put("    ${unit.companion}(${args}.{}, .None)?\n}\n")?
+    b.put("\npub fn ${unit.companion}(${params}limits: graphql_client.Limits, move extensions: Option<std.json.Value>)\n")?
+    b.put("    $signature {\n")?
+    if has_variables {
+        emit_conditions(unit,mut b)?
+        b.put("    let object = std.json.object()\n    let path = \"variables\"\n    let depth = 65u64\n")?
+        for v in unit.bindings { put_field(plan,v.member,mut b)? }
+    }
+    let kind = if unit.kind == "mutation" { "Mutation" } else { "Query" }
+    b.put("    let request = graphql_client.encode_request(.{\n")?
+    b.put("        kind: .$kind, name: ${quote(name)},\n        document: ${quote(unit.document)},\n")?
+    if has_variables { b.put("        variables: object.finish(),\n")? }
+    b.put("        limits: limits, extensions: move extensions\n    })?\n")?
+    let init = if unit.flags.is_empty() { "{}" } else { "{ flags }" }
+    b.put("    graphql_client.operation(move request, ${root.reader} $init)\n}\n")?
+}

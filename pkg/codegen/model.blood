@@ -5,6 +5,9 @@ namespace graphql_client_codegen
 @derive(Copy, Eq)
 pub enum Mode { Operations, Dsl, Both }
 
+@derive(Copy, Eq)
+pub enum Discriminator { Auto, Preserve }
+
 pub enum Scalar {
     Typed { input: str, output: str, encode: str, decode: str },
     Opaque
@@ -25,6 +28,7 @@ pub struct Target {
     name: str
     ns: str
     mode: Mode
+    discriminator: Discriminator = .Auto
     compatible: bool = false
     scalars: Map<str, Scalar> = Map.new<str, Scalar>()
     allow_unchecked_literals: Vec<str> = []

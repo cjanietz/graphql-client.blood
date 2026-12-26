@@ -1,0 +1,162 @@
+namespace graphql_client_codegen
+
+// A field's byte offset is local to its source. Identical spans in separate
+// files must not edit another selection or another operation sharing a fragment.
+struct Edits {
+    fields: Map<str,bool> = Map.new<str,bool>()
+    site: Site = .{}
+}
+
+priv fn field_id(source: str, offset: u64) -> str { "$source/$offset" }
+
+fn tag_edits(t: Target, sources: Sources, unit: Executable, mut log: Log) -> Edits fails { Stop } {
+    let edits = Edits {}
+    for model in unit.models {
+        for f in model.fields {
+            let .Some(child) = f.child else { continue }
+            let target = unit.models[child]
+            if !target.abstract_type || !target.tag.is_empty() { continue }
+            for at in f.sites {
+                let .Source { name, span } = at.origin else { continue }
+                if edits.fields.is_empty() { edits.site = at.resolve(sources) }
+                if t.discriminator == .Preserve {
+                    log.issue("discriminator","MISSING_TYPENAME",
+                        "Select an unconditional __typename at ${target.path} to preserve this operation",edits.site.clone())
+                    fail Stop {}
+                }
+                edits.fields.insert(field_id(name,span.start),true)
+            }
+        }
+    }
+    move edits
+}
+
+priv fn response_keys(node: graphql.Node, mut keys: Map<str,bool>, mut budget: OpBudget, mut log: Log) fails { Stop } {
+    budget.spend(1,"transform",mut log)?
+    if graphql.ast.response_key(node) is .Some(k) { keys.insert(k.to_owned(),true) }
+    for child in node.children { response_keys(child,mut keys,mut budget,mut log)? }
+}
+
+priv fn insert_tags(mut node: graphql.Node, source: str, edits: Edits, alias: str, mut budget: OpBudget, mut log: Log)
+    fails { Stop } {
+    budget.spend(1,"transform",mut log)?
+    let add = node.kind == .Field && node.span is .Some(span) && edits.fields.contains(field_id(source,span.start))
+    for i in 0..node.children.len() {
+        insert_tags(mut node.children[i],source,edits,alias,mut budget,mut log)?
+        if add && node.children[i].kind == .SelectionSet {
+            budget.spend(3,"transform",mut log)?
+            node.children[i].children.push(.{ role: .Selections, kind: .Field, children: [
+                graphql.Node { role: .Alias, kind: .Name, value: alias.clone() },
+                graphql.Node { role: .Name, kind: .Name, value: "__typename" }
+            ] })
+        }
+    }
+}
+
+priv fn private_copy(plan: graphql.analyze.OperationPlan, edits: Edits, mut budget: OpBudget, mut log: Log)
+    -> (graphql.Node,str) fails { Stop } {
+    let fragments = plan.dependencies().fragments()
+    let keys = Map.new<str,bool>()
+    let root = graphql.Node { kind: .Document }
+    let sources: Vec<str> = []
+    for i in 0..(fragments.len()+1) {
+        let def = if i == 0 { plan.header().definition() } else {
+            let .Some(f) = fragments.at(i-1) else { fail Stop {} }
+            f
+        }
+        let .Source { name, .. } = def.origin() else { fail Stop {} }
+        response_keys(def.syntax(),mut keys,mut budget,mut log)?
+        sources.push(name.clone())
+        root.children.push(def.syntax().to_owned())
+    }
+    let alias = "_gql_type"
+    let suffix = 0u64
+    while keys.contains(alias) {
+        budget.spend(1,"transform",mut log)?
+        suffix += 1
+        alias = "_gql_type_$suffix"
+    }
+    for i in 0..root.children.len() {
+        insert_tags(mut root.children[i],sources[i],edits,alias,mut budget,mut log)?
+    }
+    (move root,move alias)
+}
+
+priv fn checked_copy(t: Target, root: graphql.Node, alias: str, move schema: graphql.schema.SchemaView,
+                     checker: |str, graphql.Node| -> bool, budget: OpBudget, mut bytes_left: u64, mut log: Log)
+    -> Executable fails { Stop } {
+    let work = budget.left
+    let name = budget.name
+    let options = graphql.validate.Options {
+        max_work: work, max_spreads: work, max_field_pairs: work, max_issues: log.limit, scalar_policy: policy(t)
+    }
+    let valid = match move graphql.validate.document_with(schema,.Detached(root),options,checker) {
+        .Ok(v) => move v,
+        .Err(report) => { log.import_errors("revalidate $name",report); fail Stop {} }
+    }
+    let limits = graphql.analyze.Options { max_work: work, max_spreads: work, max_records: work, max_issues: log.limit }
+    let plan = match move graphql.analyze.operation(valid,.Named(name),limits) {
+        .Ok(p) => move p,
+        .Err(report) => { log.import_errors("reanalyze $name",report); fail Stop {} }
+    }
+    let unit = retain_plan(plan,schema,work,mut log)?
+    unit.synthetic = alias.clone()
+    for i in 0..unit.models.len() {
+        let model = unit.models[i]
+        if model.abstract_type && model.tag.is_empty() {
+            log.issue("reanalyze $name","MISSING_TYPENAME",
+                      "Unable to establish __typename at ${model.path}",budget.at.clone())
+            fail Stop {}
+        }
+        let public_fields: Vec<Selected> = [f.clone() for f in model.fields if f.member.wire != alias]
+        unit.models[i].fields = move public_fields
+    }
+    finalize_document(.Detached(root),name,work,mut bytes_left,mut unit,mut log)?
+    move unit
+}
+
+// Detached analysis deliberately drops source owners. Adding a leaf cannot
+// reorder existing models or public keys. Check that correspondence before
+// attaching the original use sites to the finalized shape.
+priv fn restore_sites(original: Executable, mut unit: Executable) -> bool {
+    if original.models.len() != unit.models.len() { return false }
+    for i in 0..unit.models.len() {
+        let prior = original.models[i]
+        if unit.models[i].path != prior.path || unit.models[i].fields.len() != prior.fields.len() { return false }
+        for j in 0..prior.fields.len() {
+            let f = prior.fields[j]
+            if unit.models[i].fields[j].member.wire != f.member.wire { return false }
+            unit.models[i].fields[j].sites = f.sites.clone()
+        }
+    }
+    unit.site = original.site.clone()
+    unit.fragments = original.fragments.clone()
+    unit.bindings = original.bindings.clone()
+    true
+}
+
+fn transformed(t: Target, plan: graphql.analyze.OperationPlan, move schema: graphql.schema.SchemaView,
+               original: Executable, edits: Edits,
+               checker: |str, graphql.Node| -> bool, share: u64, mut bytes_left: u64, mut log: Log)
+    -> Executable fails { Stop } {
+    let .Some(name) = plan.header().name() else { fail Stop {} }
+    let budget = OpBudget { name: name.to_owned(), at: edits.site.clone(), left: share }
+    let (root,alias) = private_copy(plan,edits,mut budget,mut log)?
+    try {
+        let unit = checked_copy(t,root,alias,schema,checker,budget,mut bytes_left,mut log)?
+        if !restore_sites(original,mut unit) {
+            log.issue("reanalyze $name","CHANGED_SELECTION","Discriminator insertion changed the public selection",edits.site.clone())
+            fail Stop {}
+        }
+        move unit
+    } catch { Stop {} => {
+        // Detached validation intentionally reports synthetic sources.
+        // Point failures back to the original parent requiring the edit.
+        for i in 0..log.report.issues.len() {
+            if log.report.issues[i].severity == .Error && log.report.issues[i].primary.source.is_empty() {
+                log.report.issues[i].primary = edits.site.clone()
+            }
+        }
+        fail Stop {}
+    } }
+}

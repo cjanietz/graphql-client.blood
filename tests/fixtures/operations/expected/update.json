@@ -1,0 +1,4 @@
+{
+  "variables": {"patch": {"id": "42", "nickname": null}, "note": "", "notify": false},
+  "reply": {"data": {"updateUser": {"id": "42", "nickname": null}}}
+}

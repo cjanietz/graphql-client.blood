@@ -1,0 +1,169 @@
+namespace graphql_client_codegen
+
+// A concrete branch can narrow a field type or match a fragment that no
+// future object will match. Build the unknown case from the unrestricted
+// written selections, using declarations on the abstract type itself.
+struct Written {
+    schema: graphql.schema.SchemaView
+    fragments: graphql.analyze.Fragments
+    ids: Map<str,u64> = Map.new<str,u64>()
+}
+
+@derive(Copy)
+priv struct Part { selections: graphql.LocatedNode, guard: u64 }
+priv struct Projection { id: u64, roots: Vec<u64>, parent: u64, common: Option<u64> = .None }
+priv struct Group { field: Selected, children: Vec<u64> = [] }
+
+priv fn applies(v: graphql.schema.SchemaView, wire: str, def: graphql.LocatedNode) -> bool {
+    let .Some(condition) = def.child(.TypeCondition) else { return true }
+    let .Some(name) = graphql.ast.name(condition.syntax()) else { return false }
+    wire == name || v.is_subtype(wire,name)
+}
+
+priv fn selections(written: Written, wire: str, roots: Vec<u64>, arena: Vec<Part>, mut children: Vec<Part>, mut p: Predicates,
+                   mut budget: OpBudget, mut log: Log) -> Vec<Group> fails { Stop } {
+    let groups: Vec<Group> = []
+    let ids = Map.new<str,u64>()
+    let seen = Map.new<str,bool>()
+    let parents: Vec<Part> = []
+    let stack: Vec<(u64,u64)> = []
+    for i in 0..roots.len() { stack.push((i,0)) }
+    while stack.try_pop() is .Some(frame) {
+        let (id,offset) = frame
+        let part = if id < roots.len() { arena[roots[id]] } else { parents[id-roots.len()] }
+        let current = part.selections
+        let .Some(at) = current.at(offset) else { continue }
+        budget.spend(1,"common",mut log)?
+        stack.push((id,offset+1))
+        let node = at.syntax()
+        let guard = written_guard(node,part.guard,mut p)
+        if node.kind == .FragmentSpread {
+            let .Some(key) = graphql.ast.name(node) else { continue }
+            let .Some(id) = written.ids.lookup(key) else { continue }
+            let visit = "$id/$guard"
+            if seen.contains(visit) { continue }
+            seen.insert(move visit,true)
+            if written.fragments.at(id) is .Some(def) && applies(written.schema,wire,def)
+                && def.child(.SelectionSet) is .Some(body) {
+                stack.push((roots.len()+parents.len(),0))
+                parents.push(.{ selections: body, guard: guard })
+            }
+            continue
+        }
+        if node.kind == .InlineFragment {
+            if applies(written.schema,wire,at) && at.child(.SelectionSet) is .Some(body) {
+                stack.push((roots.len()+parents.len(),0))
+                parents.push(.{ selections: body, guard: guard })
+            }
+            continue
+        }
+        let .Some(key) = graphql.ast.response_key(node) else { continue }
+        let .Some(name) = graphql.ast.name(node) else { continue }
+        let index = if ids.lookup(key) is .Some(found) { found } else {
+            let .Some(d) = written.schema.field(wire,name) else { continue }
+            let .Some(r) = d.type_ref() else { continue }
+            let i = groups.len()
+            ids.insert(key.to_owned(),i)
+            groups.push(.{ field: .{ member: typed_member(key.to_owned(),true,r), field: name.to_owned(),
+                coordinate: d.coordinate() ?? name.to_owned(), guard: 0 } })
+            i
+        }
+        let combined = p.combine(false,groups[index].field.guard,guard)
+        groups[index].field.guard = combined
+        groups[index].field.sites.push(.{ origin: at.origin() })
+        if at.child(.SelectionSet) is .Some(body) {
+            groups[index].children.push(arena.len()+children.len())
+            children.push(.{ selections: body, guard: guard })
+        }
+    }
+    move groups
+}
+
+priv fn unknown_model(id: u64, mut state: Executable) -> u64 {
+    let index = state.models.len()
+    let wire = state.models[id].wire.clone()
+    let path = "${state.models[id].path}<?>"
+    let suffix = "${state.models[id].suffix}Unknown"
+    state.models[id].fallback = .Some(index)
+    state.models.push(.{ wire: move wire, path: move path, suffix: move suffix })
+    index
+}
+
+// A shared selection can itself be composite. Keep following its written
+// children only, including abstract children of an interface with no objects.
+priv fn project_child(written: Written, owner: u64, move roots: Vec<u64>, mut field: Selected,
+                      mut todo: Vec<Projection>, mut state: Executable, mut budget: OpBudget, mut log: Log)
+    fails { Stop } {
+    let wire = field.member.named_type
+    let .Some(d) = written.schema.definition(wire) else { fail Stop {} }
+    let path = "${state.models[owner].path}.${field.member.wire}"
+    budget.spend(path.len(),"common",mut log)?
+    let suffix = "${state.models[owner].suffix}${spelling(field.member.wire,true)}"
+    for _ in field.member.items { suffix.push("Item") }
+    let abstract_type = d.kind() != .ObjectTypeDefinition
+    let id = state.models.len()
+    state.models.push(.{ wire: wire.clone(), path: path.clone(), suffix: suffix.clone(), abstract_type: abstract_type })
+    field.child = .Some(id)
+    roots.reverse()
+    if !abstract_type {
+        todo.push(.{ id: id, roots: move roots, parent: field.guard })
+        return
+    }
+    let fallback = unknown_model(id,mut state)
+    if written.schema.possible_types(wire) is .Some(types) {
+        for j in 0..types.len() {
+            let .Some(object) = types.at(j) else { continue }
+            budget.spend(1,"common",mut log)?
+            budget.spend(roots.len(),"common",mut log)?
+            let name = object.name().to_owned()
+            let next = state.models.len()
+            state.models[id].variants.push(.{ wire: name.clone(), model: next })
+            state.models.push(.{ wire: name.clone(), path: "$path<$name>", suffix: "$suffix${spelling(name,true)}" })
+            todo.push(.{ id: next, roots: roots.clone(), parent: field.guard })
+        }
+    }
+    todo.push(.{ id: fallback, roots: move roots, parent: field.guard, common: .Some(id) })
+}
+
+fn retain_unknown(written: Written, field: graphql.analyze.FieldPlan, id: u64,
+                  mut state: Executable, mut budget: OpBudget, mut log: Log) fails { Stop } {
+    let roots: Vec<u64> = []
+    let arena: Vec<Part> = []
+    let parent = 0u64
+    for i in 0..field.occurrence_count() {
+        let .Some(o) = field.occurrence_at(i) else { continue }
+        let .Some(set) = o.site().child(.SelectionSet) else { continue }
+        let guard = remember(o.guard(),mut state.predicates,mut budget,mut log)?
+        parent = state.predicates.combine(false,parent,guard)
+        roots.push(arena.len())
+        arena.push(.{ selections: set, guard: guard })
+    }
+    roots.reverse()
+    let fallback = unknown_model(id,mut state)
+    let todo: Vec<Projection> = [Projection { id: fallback, roots: move roots, parent: parent, common: .Some(id) }]
+    while todo.try_pop() is .Some(job) {
+        budget.spend(1,"common",mut log)?
+        // A Never parent has no live branch to witness the discriminator.
+        // Check the selection relative to that parent. Keep its own guard
+        // on the parent reader, and still respect directives inside it.
+        if job.parent == 0 {
+            for id in job.roots { arena[id].guard = 1 }
+        }
+        let wire = state.models[job.id].wire.clone()
+        let children: Vec<Part> = []
+        let groups = selections(written,wire,job.roots,arena,mut children,mut state.predicates,mut budget,mut log)?
+        for j in 0..children.len() { arena.push(.{ selections: children[j].selections, guard: children[j].guard }) }
+        for i in 0..groups.len() {
+            let selected = groups[i].field.clone()
+            if !groups[i].children.is_empty() {
+                project_child(written,job.id,groups[i].children.clone(),mut selected,mut todo,mut state,mut budget,mut log)?
+            }
+            if selected.guard == job.parent && job.parent != 0 { selected.guard = 1 }
+            if job.common is .Some(target) && selected.field == "__typename"
+                && selected.guard == 1 && state.models[target].tag.is_empty() {
+                state.models[target].tag = selected.member.wire.clone()
+            }
+            state.models[job.id].fields.push(move selected)
+        }
+    }
+}

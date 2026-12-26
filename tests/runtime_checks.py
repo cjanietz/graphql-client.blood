@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from checks import ROOT, CheckError, blood_json, check_and_lint, rejected, require, required_suite, test_suite
+from example_generation import install_examples
 from interop import verify_server
 from profile import compare_request
 from reference import PROFILE, expected, read_json
@@ -16,7 +17,7 @@ CONSUMERS = ("named", "projection")
 HOST = ROOT / "tests/runtime"
 
 
-def stage_consumer(dest, name):
+def stage_consumer(dest, name, mode, generated=None):
     require(name in CONSUMERS, f"Unknown consumer {name}")
     require(not dest.exists(), f"{name} request: stale consumer directory")
     if name == "named":
@@ -32,6 +33,8 @@ def stage_consumer(dest, name):
     shutil.copytree(HOST / name, app)
     shutil.copyfile(HOST / "host_tests.blood", app / "host_tests.blood")
     shutil.copyfile(ROOT / "examples" / f"{name}.blood.example", app / "producer.blood")
+    if name == "named":
+        install_examples(app, mode, ("shop",), generated)
     (dest / "exchange").mkdir()
     check_and_lint(dest, name)
     info = blood_json(dest, "pkg", "info", "sample")
@@ -53,9 +56,9 @@ def observations(exchange, label):
     return exchange / "reference.json"
 
 
-def verify_runtime_consumer(dest, name, mode):
+def verify_runtime_consumer(dest, name, mode, generated=None):
     label = f"{name} {mode}"
-    stage_consumer(dest, name)
+    stage_consumer(dest, name, mode, generated)
     required_suite(dest, name, mode, "sample.consumer ", 6 if name == "projection" else 5)
     exchange = dest / "exchange"
     request = observations(exchange, label)
@@ -74,7 +77,7 @@ def verify_runtime_consumer(dest, name, mode):
     with rejected(f"{label} request reference: variables differ"):
         observations(damaged, label)
     with rejected(f"{name} request: stale consumer directory"):
-        stage_consumer(dest, name)
+        stage_consumer(dest, name, mode, generated)
     print(f"  {label} recorded 111 bytes, verified variables and digest")
     return request
 

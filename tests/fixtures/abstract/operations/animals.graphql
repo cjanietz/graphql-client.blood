@@ -1,0 +1,15 @@
+query Animals {
+  pets {
+    kind: __typename
+    ... on Dog { sound: bark }
+    ... on Cat { sound: meow }
+  }
+  nodes {
+    kind: __typename
+    id
+    profile { name }
+    ... on Dog { display }
+    ... on Cat { display }
+  }
+  future { kind: __typename code }
+}

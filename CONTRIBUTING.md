@@ -37,12 +37,13 @@ Only the HTTP adapter depends on Blood's HTTP package. Blood records transitive 
 
 For an intentional dependency change, review both GraphQL pins in the generator and DSL manifests, regenerate `package.lock` with `blood pkg lock` and update the matching revision and content checks in [the test helpers](tests/checks.py). Review the lockfile diff before sharing the change.
 
-## Shared generation and publication
+## Operation generation, shared types and publication
 
 After `blood pkg fetch` and `blood check`, run individual suites from the workspace.
 
 ```sh
 python3 -B tests/codegen.py
+python3 -B tests/operations.py
 python3 -B tests/cli.py
 python3 -B tests/publication.py
 ```
@@ -50,14 +51,23 @@ python3 -B tests/publication.py
 The first suite embeds the [fixtures](tests/fixtures/codegen/README.md) into a
 grant-free generator caller and compiles outputs against a runtime-only Git
 installation. Review changes to wire JSON and public API snapshots separately.
+The [operations suite](tests/operations.py) counts generator and runtime-only
+consumer tests separately in each build. It embeds only the schema and
+document buffers, compiles nested files under `generated/shop/operations`
+and checks the offline lock. Review [mutation expectations](tests/fixtures/operations/README.md)
+independently of generator output.
 The [command](cmd/blood-gql/README.md) suite runs executables from disposable
 projects, including the [documented examples](pkg/codegen/README.md).
 The publication suite wires a failure-injecting writer into a temporary copy
 of the entry point, exercises staging and rollback, then rehearses manual recovery.
 The normal command never reads a test switch.
 
-The full verifier also compares every CLI source with its in-memory equivalent
-for SDL and JSON in all three modes. It checks debug and release suite counts,
+The full verifier also compares CLI output with its in-memory equivalent
+for SDL and JSON, including full operations and shared types in all three modes.
+The CLI checks run with an empty `PATH` from outside the fixture directory.
+The publication suite verifies full inventory promotion, shared-only checks,
+operation removal, nested symlinks, late failures and backup recovery.
+It checks debug and release suite counts,
 forces empty selections and verifies the suite name and mode on failure.
 Keep `graphql_client_codegen` grant-free. Only `blood_gql` receives the three
 command grants, `Env`, `Fs` and `Stdio`. Neither needs FFI.
@@ -72,14 +82,21 @@ blood --frozen test --dev -k 'graphql_client.runtime '
 blood --frozen test --release -k 'graphql_client.runtime '
 ```
 
-Each of these commands stages one [handwritten producer](examples/) with the shared test host and runs it in both build modes.
+Each of these commands stages one [producer](examples/) with the shared test host and runs it in both build modes.
 
 ```sh
 python3 -B tests/runtime_checks.py named
 python3 -B tests/runtime_checks.py projection
 ```
 
-The named example needs only the runtime. The projection uses the pinned GraphQL package and two SDL files. Neither workspace gets operation files or the expected JSON. Only the fixture host has filesystem access for its tests. It records the actual prepared requests in its own `exchange` directory. The outer verifier checks the reference digest and changed bindings, including the integer page size. The full command also checks that a filter selecting zero tests fails with the right suite name and build mode.
+The named example builds the generator separately, runs the [example configuration](examples/graphql-client.json)
+and copies only the generated Blood files into a runtime-only workspace. The
+projection uses the pinned GraphQL package and two SDL files. Neither consumer
+gets operation inputs or the expected JSON. Only the fixture host has filesystem
+access for its tests. It records the actual prepared requests in its own
+`exchange` directory. The outer verifier checks the reference digest and
+changed bindings, including the integer page size. A missing operation file
+or an empty required suite fails with its stage and build mode.
 
 Add `--server` to either command for the round trip. For example, `python3 -B tests/runtime_checks.py projection --server` runs the projection, executes its recorded request in a fresh server directory and decodes that server's reply with the projection reader. The checks reject missing, stale and altered handoffs. The independent Profile tests below keep their own output directory.
 
@@ -118,4 +135,12 @@ blood pkg add "$REPO" --rev="$REV" --name=graphql_client --path=pkg/runtime
 blood pkg add "$REPO" --rev="$REV" --name=graphql_client_dsl --path=pkg/dsl
 ```
 
-The runtime locks one dependency. Its consumer also runs the encoder, custom transport, recorder and named Profile examples with inline replies and no filesystem grants. The DSL and combined examples each lock three, with a single copy of the runtime alongside the DSL and GraphQL. First-time installs can download GraphQL. Each consumer runs its package tests in debug and release, resolves the lockfile offline, checks the bytes and repeats both builds. To check a published client, run `python3 -B tests/consumers.py --published "$REPO" "$REV"` from this repository. That mode disables the local Git permission.
+The runtime locks one dependency. Its consumer runs the encoder, custom
+transport, recorder, generated Profile and UpdateUser examples and a generated
+Save mutation with local date codecs. It uses inline replies with no filesystem
+grants. The DSL and combined examples each lock three, with a single copy of
+the runtime alongside the DSL and GraphQL. First-time installs can download
+GraphQL. Each consumer runs its package tests in debug and release, resolves
+the lockfile offline, checks the bytes and repeats both builds. To check a
+published client, run `python3 -B tests/consumers.py --published "$REPO" "$REV"`
+from this repository. That mode disables the local Git permission.

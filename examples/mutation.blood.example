@@ -1,0 +1,18 @@
+namespace sample
+
+test "mutation example execute UpdateUser" {
+    let op = edits.update_user(.{
+        patch: .{ id: "42", nickname: .Null },
+        note: .Value(""), notify: .Value(false)
+    })?
+    let raw = graphql_client.RawReply.json("{\"data\":{\"updateUser\":{\"id\":\"42\",\"nickname\":null}}}")
+    provide { graphql_client.Recording([.Ok(move raw)]) } {
+        let reply = graphql_client.execute(op)?
+        let data = graphql_client.require_data(reply)?
+        assert data.update_user.id == "42" && data.update_user.nickname.is_none()
+        let sent = graphql_client.RecordingLog.requests()
+        assert sent.len() == 1 && sent[0].kind() == .Mutation
+        let expected = "{\"patch\":{\"id\":\"42\",\"nickname\":null},\"note\":\"\",\"notify\":false}"
+        assert sent[0].variables() == std.json.Value.parse(expected)?
+    }
+}

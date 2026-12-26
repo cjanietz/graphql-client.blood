@@ -8,8 +8,8 @@ fn say(text: str) needs { std.sys.Stdio } fails { Problem } {
 fn command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Writer } fails { Problem } {
     let request = arguments(cli_args())?
     let p = project(request)?
-    let prepared = prepare(p)?
-    let batches = compare(p.root,prepared)?
+    let prepared = prepare(p,request.shared_only)?
+    let batches = compare(p.root,prepared,request.check)?
     if !request.check { publish(p.root,batches)? }
     summarize(batches,request.check)?
 }

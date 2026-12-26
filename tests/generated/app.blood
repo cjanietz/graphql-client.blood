@@ -4,6 +4,7 @@ pub struct Instant { epoch: i32 }
 pub struct DisplayTime { label: str }
 
 fn write_date(value: Instant) -> Option<std.json.Value> {
+    if value.epoch == -2 { return .Some(.Null) }
     if value.epoch < 0 { return .None }
     .Some(.Str { value: "d:${value.epoch}" })
 }

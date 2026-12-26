@@ -1,0 +1,26 @@
+interface Node { id: ID profile: Profile }
+interface Future { code: String! }
+
+type Profile { name: String! }
+
+type Dog implements Node {
+  id: ID!
+  profile: Profile!
+  bark: String!
+  display: String!
+}
+
+type Cat implements Node {
+  id: ID
+  profile: Profile
+  meow: String!
+  display: String!
+}
+
+union Pet = Dog | Cat
+
+type Query {
+  pets: [Pet!]!
+  nodes: [Node!]!
+  future: Future
+}

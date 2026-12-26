@@ -14,14 +14,28 @@ directory. Save the first [configuration example](../../pkg/codegen/README.md)
 there as `graphql-client.json`. Run these commands from that directory.
 
 ```sh
-/tmp/blood-gql generate --shared-only --config graphql-client.json --target shop
-/tmp/blood-gql check --shared-only
+/tmp/blood-gql generate --config graphql-client.json --target shop
+/tmp/blood-gql check --target shop
 ```
 
-Both commands require `--shared-only`. The available output is shared input types,
-enums and conversions. Full operation factories, response models and DSL selectors
-are unavailable. The configured mode still determines which types are reachable
-and whether an executable collection is required.
+For `mode: "operations"` these commands generate the full client by default.
+The [Profile example](../../pkg/codegen/README.md#named-operations) uses this tree.
+
+```text
+generated/shop/
+  .blood-gql-files.json
+  scalars.blood
+  operations/
+    profile.blood
+    profile_with_fragment.blood
+```
+
+Inputs, enums and other shared conversions get their own files when needed.
+Each operation owns a typed result, reader, factory and any variable bindings.
+Add `--shared-only` to either command for shared types and conversions in
+`operations`, `dsl` or `both` mode. The full DSL and combined emitters are
+unavailable. A batch that requests either exits 2 before publication. Select
+one operations target with `--target` to generate it independently.
 
 | Exit status | Meaning |
 | --- | --- |
@@ -47,14 +61,45 @@ compiler or application code is used.
 
 ## Reviewing and recovering output
 
-Commit the generated sources with `.blood-gql-files.json`. Its format and generator
-versions are both 1. It records the target name, shared scope, and a sorted list of
-source names and BLAKE3 hashes over exact bytes. A file is owned only when its
+Commit the generated sources with `.blood-gql-files.json`. Shared-only output
+uses version 1. Full output uses version 2 with scope `full`, generator
+compatibility version 1 and GraphQL printer version 1. It records the target
+name and a sorted list of source paths, roles (`shared` or `operation`) and
+BLAKE3 hashes over exact bytes. A file is owned only when its
 inventory entry, hash and generated marker agree. An identical but unowned file
 still causes a conflict. Review local edits and move them aside before regenerating.
 A valid inventory lets generation repair missing files. If the inventory was lost,
 restore the matching version from source control or move the remaining generated
 files aside and review the new set.
+
+### Upgrade from shared files
+
+Start from an intact shared directory. Save its sources and inventory together.
+For the Profile example, run the following from the configuration directory.
+The first full check reports the missing operations and exits 1.
+
+```sh
+/tmp/blood-gql generate --shared-only --config graphql-client.json --target shop
+/tmp/blood-gql check --shared-only
+/tmp/blood-gql check --target shop
+/tmp/blood-gql generate --target shop
+/tmp/blood-gql check --target shop
+```
+
+Review the new operation files and inventory together. Promotion preserves
+unchanged sources. After promotion a `--shared-only` check covers just the
+shared subset. It can pass while operation documents have changed. A current
+shared generation leaves the full inventory intact. A shared-only update that
+would change this subset exits 2. Run full generation to keep the readers and
+conversions in sync.
+
+To undo promotion, check the full tree, verify the recorded hashes and markers
+and remove only the newly owned operation files. Restore the previously saved
+shared files and matching inventory together with the previous caller and CI
+command. Keep unrelated files. Run `check --shared-only` against the original
+inputs to verify restoration.
+
+### Recover from write failures
 
 Run one writer per project. Generation compares all selected targets before it
 stages anything. It stages on each destination filesystem, rechecks ownership,
@@ -73,7 +118,8 @@ destination and original backup.
 2. Repeat for every reported original, including any affected inventory.
    Verify the old file set together. Remove an empty staging directory with
    `rmdir`. Keep any unexplained staging files until they have been reviewed.
-3. Run `check --shared-only`. Drift can be expected against newer schemas.
+3. Run `check` for a full inventory or `check --shared-only` for a shared one.
+   Drift can be expected against newer schemas.
    After reviewing the inputs, regenerate and run the check again.
 4. A message stating that publication succeeded but cleanup failed means
    the new files were installed. Check the current inventory before disposing

@@ -1,0 +1,39 @@
+namespace sample
+
+test "mutation companion Health has no bindings" {
+    let op = shop.health()?
+    assert op.request().kind() == .Query && op.request().name() == "Health"
+    assert op.request().variables() == std.json.Value.parse(EXPECTED_HEALTH_VARIABLES)?
+    let response = graphql_client.decode_response(op,graphql_client.RawReply.json(EXPECTED_HEALTH_REPLY))?
+    assert graphql_client.require_data(response)?.health
+}
+
+test "mutation binding state and nested defaults" {
+    let minimal = shop.update_user(.{ patch: .{ id: "42" } })?
+    assert minimal.request().kind() == .Mutation && minimal.request().name() == "UpdateUser"
+    assert minimal.request().variables() == std.json.Value.parse("{\"patch\":{\"id\":\"42\"}}")?
+    assert minimal.request().document().contains("$$note: String = \"default\", $$notify: Boolean! = true")
+    let explicit = shop.update_user(.{ patch: .{ id: "42", nickname: .Null }, note: .Value(""), notify: .Value(false) })?
+    assert explicit.request().variables() == std.json.Value.parse(EXPECTED_UPDATE_VARIABLES)?
+    let cleared = shop.update_user(.{ patch: .{ id: "42", count: .Value(0), nickname: .Value(""), notify: .Value(false), tags: .Value([]) }, note: .Null })?
+    let expected = "{\"patch\":{\"count\":0,\"id\":\"42\",\"nickname\":\"\",\"notify\":false,\"tags\":[]},\"note\":null}"
+    assert cleared.request().variables() == std.json.Value.parse(expected)?
+    assert cleared.request().document() == minimal.request().document() && explicit.request().document() == minimal.request().document()
+}
+
+test "mutation sends exactly once on success or timeout" {
+    let op = shop.update_user(.{ patch: .{ id: "42", nickname: .Null }, note: .Value(""), notify: .Value(false) })?
+    provide { graphql_client.Recording([.Ok(graphql_client.RawReply.json(EXPECTED_UPDATE_REPLY))]) } {
+        let reply = graphql_client.execute(op)?
+        let data = graphql_client.require_data(reply)?
+        assert data.update_user.id == "42" && data.update_user.nickname.is_none()
+        let sent = graphql_client.RecordingLog.requests()
+        assert sent.len() == 1 && sent[0].kind() == .Mutation && sent[0].name() == "UpdateUser"
+        assert sent[0].variables() == std.json.Value.parse(EXPECTED_UPDATE_VARIABLES)?
+    }
+    provide { graphql_client.Recording([.Err(.Timeout),.Ok(graphql_client.RawReply.json(EXPECTED_UPDATE_REPLY))]) } {
+        assert (try graphql_client.execute(op)) is .Err(.Transport(.Timeout))
+        let sent = graphql_client.RecordingLog.requests()
+        assert sent.len() == 1 && sent[0].kind() == .Mutation && sent[0].body() == op.request().body()
+    }
+}

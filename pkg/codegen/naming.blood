@@ -22,9 +22,9 @@ fn spelling(s: str, pascal: bool) -> str {
     move result
 }
 
-priv struct Symbols { assigned: Map<str, bool> = Map.new<str, bool>() }
+struct Symbols { assigned: Map<str, bool> = Map.new<str, bool>() }
 
-priv fn Symbols.take(mut s: Symbols, preferred: str, coordinate: str, role: str) -> str {
+fn Symbols.take(mut s: Symbols, preferred: str, coordinate: str, role: str) -> str {
     let candidate = preferred.clone()
     if reserved(candidate) || s.assigned.contains(candidate) {
         let key = "$coordinate/$role"
@@ -87,7 +87,7 @@ priv fn name_members(mut d: Definition) {
     }
 }
 
-fn allocate(t: Target, mut plan: Plan) {
+fn allocate(t: Target, mut plan: Plan) -> Symbols {
     let symbols = Symbols {}
     for helper in ["ConversionError","Option","Result","Vec","Box","Map","Input","Defaulted",
                    "Set","StringBuilder","Reader","PathSegment","GraphqlClient"] {
@@ -95,7 +95,16 @@ fn allocate(t: Target, mut plan: Plan) {
     }
     plan.types.sort_by { a, b => a.wire.cmp(b.wire) }
     for i in 0..plan.types.len() {
-        plan.ids.insert(plan.types[i].wire.clone(),i)
+        let wire = plan.types[i].wire
+        plan.ids.insert(wire.clone(),i)
+        // A local codec called read_date must not get shadowed by the
+        // generated scalar helper. Only reserve mappings this plan reaches.
+        if plan.types[i].shape == .Scalar && t.scalars.get_view(wire) is .Some(.Typed { input, output, encode, decode }) {
+            for path in [input.clone(),output.clone(),encode.clone(),decode.clone()] {
+                let local = path.strip_prefix("${t.ns}.") ?? path.clone()
+                if !local.contains(".") { symbols.assigned.insert(local.clone(),true) }
+            }
+        }
         name_members(mut plan.types[i])
     }
     for priority in [true,false] {
@@ -110,4 +119,5 @@ fn allocate(t: Target, mut plan: Plan) {
             }
         }
     }
+    move symbols
 }

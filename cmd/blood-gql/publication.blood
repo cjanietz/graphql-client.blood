@@ -52,6 +52,15 @@ priv fn stage(root: str, b: Batch, mut log: Journal)
             log.created.push(.{ name: b.name.clone(), path: path.clone() })
         }
     }
+    if b.full {
+        let nested = std.path.join(path,"operations")
+        if inspect_path(nested,b.name)? is .Some(stat) {
+            if stat.kind != .Dir { fail problem(b.name,nested,"unsafe operation output component") }
+        } else {
+            Writer.update(.Create,b.name,nested,"")?
+            log.created.push(.{ name: b.name.clone(), path: nested.clone() })
+        }
+    }
     let dir = scratch(root,b)
     if inspect_path(dir,b.name)?.is_some() { fail problem(b.name,dir,"existing staging directory, inspect before retrying") }
     Writer.update(.Create,b.name,dir,"")?

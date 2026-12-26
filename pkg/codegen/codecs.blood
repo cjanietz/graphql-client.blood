@@ -30,7 +30,7 @@ priv fn emit_value(plan: Plan, m: Member, term: str, indent: str, i: u64, mut b:
     b.put("$indent}\n$indent$sink.List { items: move items$i })\n")?
 }
 
-priv fn put_field(plan: Plan, m: Member, mut b: Buffer) fails { OutputLimit } {
+fn put_field(plan: Plan, m: Member, mut b: Buffer) fails { OutputLimit } {
     let key = quote(m.wire)
     let prop = "value.${m.name}"
     let child = plan.find(m.named_type)

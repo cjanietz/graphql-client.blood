@@ -1,0 +1,3 @@
+mutation UpdateUser($patch: Patch!, $note: String = "default", $notify: Boolean! = true) {
+  updateUser(patch: $patch, note: $note, notify: $notify) { id nickname }
+}

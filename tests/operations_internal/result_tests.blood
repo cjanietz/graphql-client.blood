@@ -1,0 +1,40 @@
+namespace graphql_client_codegen
+
+fn result_sources() -> Sources {
+    let schema = profile_sdl()
+    schema.push(.{ name: "extra.graphqls", text: "extend type User { parent: User }
+        extend type Query { a: [Int] b: [Int!] c: [Int]! d: [Int!]! matrix: [[Int]!]! }" })
+    .{ schema: .Sdl(move schema), documents: [
+        .{ name: "lists.graphql", text: "query Lists { a b c d matrix user(id:1) { name parent { parent { name } } } }" },
+        .{ name: "names.graphql", text: "query Names { user(id:1) { name } } query Labels { user(id:1) { nickname } }" },
+        .{ name: "keys.graphql", text: "query KeyNames { user(id:1) { userID: name user_id: nickname type: name } }" },
+        .{ name: "merge.graphql", text: "query Merge {
+            user(id:1) { name brief: posts(first:1) { title } }
+            user(id:1) { ...Label ...Label more: posts(first:3) { title } }
+        } fragment Label on User { label: nickname }" },
+        .{ name: "presence.graphql", text: "query Conditional($$show: Boolean! = false) {
+            user(id:1) { name label: nickname @include(if:$$show) }
+        }
+        query Conditions($$show: Boolean = false, $$hide: Boolean! = true) {
+            user(id:1) { name ...Visible @include(if:$$show) ... @skip(if:$$hide) { label: nickname }
+                never: name @include(if:$$show) @skip(if:$$show)
+                direct: nickname @include(if:$$show) @skip(if:$$hide)
+            }
+        } fragment Visible on User { label: nickname }" }
+    ] }
+}
+
+test "operations compatible children merge and conflicting selections name both sites" {
+    let s = result_sources()
+    let ops = inspect_operations(shop_target(),s)
+    let matches = [op.client.clone() for op in ops if op.name == "Merge"]
+    assert matches.len() == 1
+    let merged = matches[0]
+    assert merged.models[0].fields.len() == 1 && merged.models[1].fields.len() == 4
+    s.documents.push(.{ name: "bad.graphql", text: "query Clash { user(id:1) { label: name } user(id:1) { ...Label } }" })
+    let report = operation_errors(shop_target(),s)
+    let d = report.issues[0]
+    assert d.stage == "validate" && !d.related.is_empty()
+    assert (d.primary.source == "merge.graphql" && d.related[0].source == "bad.graphql")
+        || (d.primary.source == "bad.graphql" && d.related[0].source == "merge.graphql")
+}

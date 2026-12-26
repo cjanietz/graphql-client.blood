@@ -1,0 +1,91 @@
+namespace graphql_client_codegen
+
+struct Predicate {
+    kind: graphql.analyze.ConditionKind
+    variable: str = ""
+    a: u64 = 0
+    b: u64 = 0
+}
+
+struct Predicates {
+    nodes: Vec<Predicate> = []
+    ids: Map<str,u64> = Map.new<str,u64>()
+}
+
+fn Predicates.intern(mut p: Predicates, move node: Predicate) -> u64 {
+    let key = match node.kind {
+        .True => return 1, .False => return 0,
+        .Variable => "v/${node.variable}",
+        .Not => "!/${node.a}",
+        .And => "&/${node.a}/${node.b}",
+        .Or => "|/${node.a}/${node.b}"
+    }
+    if p.ids.lookup(key) is .Some(id) { return id }
+    let id = p.nodes.len() + 2
+    p.nodes.push(move node)
+    p.ids.insert(move key,id)
+    id
+}
+
+// The analyzer exposes operands by view. Intern equivalent expressions in
+// postorder and bound visits as well as retained nodes on a shared graph.
+fn remember(root: graphql.analyze.Condition, mut p: Predicates, mut budget: OpBudget, mut log: Log)
+    -> u64 fails { Stop } {
+    let todo: Vec<(graphql.analyze.Condition,bool)> = [(root,false)]
+    let values: Vec<u64> = []
+    while todo.try_pop() is .Some(step) {
+        let (c,finish) = step
+        let count = c.operand_count()
+        if !finish {
+            budget.spend(1,"conditions",mut log)?
+            if count > 0 {
+                todo.push((c,true))
+                if c.operand_at(1) is .Some(right) { todo.push((right,false)) }
+                if c.operand_at(0) is .Some(left) { todo.push((left,false)) }
+                continue
+            }
+        }
+        let node = Predicate { kind: c.kind() }
+        if c.variable() is .Some(v) { node.variable = v.name().to_owned() }
+        if count == 2 { node.b = values.try_pop() ?? 0 }
+        if count > 0 { node.a = values.try_pop() ?? 0 }
+        values.push(p.intern(move node))
+    }
+    values[0]
+}
+
+// Written selections without a concrete branch still use the same compact
+// predicates as analyzer-backed readers.
+fn Predicates.negate(mut p: Predicates, id: u64) -> u64 {
+    if id < 2 { return 1-id }
+    if p.nodes[id-2].kind == .Not { return p.nodes[id-2].a }
+    p.intern(.{ kind: .Not, a: id })
+}
+
+fn Predicates.combine(mut p: Predicates, both: bool, a: u64, b: u64) -> u64 {
+    let identity = if both { 1u64 } else { 0u64 }
+    let stop = 1-identity
+    if a == b || b == identity { return a }
+    if a == identity { return b }
+    if a == stop || b == stop { return stop }
+    if (p.nodes[a-2].kind == .Not && p.nodes[a-2].a == b)
+        || (p.nodes[b-2].kind == .Not && p.nodes[b-2].a == a) { return stop }
+    p.intern(.{ kind: if both { .And } else { .Or }, a: std.num.min(a,b), b: std.num.max(a,b) })
+}
+
+fn written_guard(node: graphql.Node, parent: u64, mut p: Predicates) -> u64 {
+    let guard = parent
+    for directive in node.children {
+        if directive.kind != .Directive { continue }
+        let .Some(name) = graphql.ast.name(directive) else { continue }
+        if name != "include" && name != "skip" { continue }
+        let .Some(arg) = graphql.ast.member(directive,.Arguments,"if") else { continue }
+        let .Some(value) = graphql.ast.child(arg,.Value) else { continue }
+        let term = if value.kind == .Variable && graphql.ast.name(value) is .Some(v) {
+            p.intern(.{ kind: .Variable, variable: v.to_owned() })
+        } else if value.value == "true" { 1u64 } else { 0u64 }
+        if name == "skip" { term = p.negate(term) }
+        guard = p.combine(true,guard,term)
+    }
+    guard
+}

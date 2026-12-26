@@ -34,7 +34,7 @@ test "direct shared files" {
                 s.documents = [source("operations/item.graphql")?,source("operations/save.graphql")?,
                                source("operations/fragments/summary.graphql")?]
             }
-            let .Ok(g) = graphql_client_codegen.generate(t,s) else { assert false; return }
+            let .Ok(g) = graphql_client_codegen.generate_shared(t,s) else { assert false; return }
             assert g.files.len() == 4 && g.notices.issues.is_empty()
             for f in g.files { std.sys.write_text("direct/$label/${f.path}",f.text)? }
         }

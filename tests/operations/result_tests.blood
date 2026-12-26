@@ -1,0 +1,145 @@
+namespace sample
+
+priv fn wrap(data: str) -> graphql_client.RawReply {
+    graphql_client.RawReply.json("{\"data\":$data}")
+}
+
+test "result consumer list wrappers, order, empty lists and nullable parents" {
+    let op = shop.lists()?
+    let body = "{\"a\":null,\"b\":null,\"c\":[1,null],\"d\":[],\"matrix\":[[1,null],[]],\"user\":null}"
+    let reply = graphql_client.decode_response(op,wrap(body))?
+    let data = graphql_client.require_data(reply)?
+    assert data.a.is_none() && data.b.is_none() && data.c == [.Some(1),.None] && data.d.is_empty()
+    assert data.matrix == [[.Some(1),.None],[]] && data.user.is_none()
+    let other = "{\"a\":[null,2],\"b\":[1,2],\"c\":[],\"d\":[3,1],\"matrix\":[],\"user\":{\"name\":\"Ada\",\"parent\":null}}"
+    let second = graphql_client.decode_response(op,wrap(other))?
+    let d = graphql_client.require_data(second)?
+    assert d.a == .Some([.None,.Some(2)]) && d.b == .Some([1,2]) && d.d == [3,1]
+    assert d.user is .Some(u) && u.parent.is_none()
+}
+
+test "result consumer wrappers report the original key, nested indexes and labels" {
+    let op = shop.lists()?
+    let head = "\"a\":[],\"b\":[1,2],\"c\":[],\"d\":[3,1],\"matrix\":[[],[1,\"bad\"]]"
+    let bad = wrap("{$head,\"user\":null}")
+    let .Err(.Model(m)) = try graphql_client.decode_response(op,bad) else { assert false; return }
+    assert m.detail.path == [.Key("matrix"),.Index(1),.Index(1)] && m.detail.expected == "Int"
+    let item = wrap("{\"a\":null,\"b\":[1,null]}")
+    let .Err(.Model(n)) = try graphql_client.decode_response(op,item) else { assert false; return }
+    assert n.detail.path == [.Key("b"),.Index(1)] && n.detail.expected == "Int!" && n.detail.actual == .Some(.Null)
+    let required = wrap("{\"a\":null,\"b\":null,\"c\":null}")
+    let .Err(.Model(r)) = try graphql_client.decode_response(op,required) else { assert false; return }
+    assert r.detail.path == [.Key("c")] && r.detail.expected == "[Int]!"
+    let recursive = wrap("{\"a\":null,\"b\":null,\"c\":[],\"d\":[],\"matrix\":[],\"user\":{\"name\":\"Ada\",\"parent\":{\"parent\":{}}}}")
+    let .Err(.Model(p)) = try graphql_client.decode_response(op,recursive) else { assert false; return }
+    assert p.detail.path == [.Key("user"),.Key("parent"),.Key("parent"),.Key("name")]
+}
+
+test "result consumer aliases decode independently and records keep selection boundaries" {
+    let op = shop.merge()?
+    let user = "{\"name\":\"Ada\",\"label\":null,\"brief\":[{\"title\":\"first\"}],\"more\":[{\"title\":\"long\"},{\"title\":\"next\"}]}"
+    let reply = graphql_client.decode_response(op,wrap("{\"user\":$user}"))?
+    let .Some(u) = graphql_client.require_data(reply)?.user else { assert false; return }
+    assert u.name == "Ada" && u.label.is_none() && u.brief.len() == 1 && u.more.len() == 2
+    assert u.brief[0].title == "first" && u.more[1].title == "next"
+    let names = graphql_client.decode_response(shop.names()?,wrap("{\"user\":{\"name\":\"Ada\"}}"))?
+    let labels = graphql_client.decode_response(shop.labels()?,wrap("{\"user\":{\"nickname\":\"A\"}}"))?
+    assert graphql_client.require_data(names)?.user is .Some(n) && n.name == "Ada"
+    assert graphql_client.require_data(labels)?.user is .Some(l) && l.nickname == .Some("A")
+}
+
+test "result consumer colliding names preserve all three original response keys" {
+    let op = shop.key_names()?
+    let user = "{\"userID\":\"one\",\"user_id\":\"two\",\"type\":\"three\"}"
+    let reply = graphql_client.decode_response(op,wrap("{\"user\":$user}"))?
+    let .Some(u) = graphql_client.require_data(reply)?.user else { assert false; return }
+    assert u.user_id == "one" && u.user_id_cb2dc55b == .Some("two") && u.type_18d7dd7f == "three"
+    let bad = wrap("{\"user\":{\"userID\":\"one\",\"type\":\"three\"}}")
+    let .Err(.Model(m)) = try graphql_client.decode_response(op,bad) else { assert false; return }
+    assert m.detail.path == [.Key("user"),.Key("user_id")] && m.detail.actual.is_none()
+}
+
+test "result consumer directive defaults and explicit null are distinct" {
+    let absent = wrap("{\"user\":{\"name\":\"Ada\"}}")
+    let skip = shop.conditional(.{})?
+    assert skip.request().variables().len() == 0
+    let a = graphql_client.decode_response(skip,absent)?
+    assert graphql_client.require_data(a)?.user is .Some(u) && u.label is .Skipped
+    let include = shop.conditional(.{ show: .Value(true) })?
+    let b = graphql_client.decode_response(include,wrap("{\"user\":{\"name\":\"Ada\",\"label\":null}}"))?
+    assert graphql_client.require_data(b)?.user is .Some(u) && u.label is .Present(.None)
+    let .Err(.Model(err)) = try graphql_client.decode_response(include,absent) else { assert false; return }
+    assert err.detail.path == [.Key("user"),.Key("label")] && err.detail.actual.is_none()
+    assert skip.request().document() == include.request().document()
+    let rejected = try {
+        let _ = shop.conditions(.{ show: .Null })?
+        false
+    } catch {
+        graphql_client.Error.InvalidRequest { reason, path } => reason == .UnexpectedNull && path == [.Key("show")],
+        _ => ?
+    }
+    assert rejected
+}
+
+test "result consumer merged field, spread and inline fragment conditions" {
+    for show in [false,true] {
+        for hide in [false,true] {
+            let op = shop.conditions(.{ show: .Value(show), hide: .Value(hide) })?
+            let label = if show || !hide { ",\"label\":null" } else { "" }
+            let direct = if show && !hide { ",\"direct\":\"Ada\"" } else { "" }
+            let raw = wrap("{\"user\":{\"name\":\"Ada\"$label$direct}}")
+            let reply = graphql_client.decode_response(op,raw)?
+            let .Some(u) = graphql_client.require_data(reply)?.user else { assert false; return }
+            assert u.name == "Ada" && u.never is .Skipped
+            if show || !hide { assert u.label is .Present(.None) } else { assert u.label is .Skipped }
+            if show && !hide { assert u.direct is .Present(.Some(text)) && text == "Ada" }
+            else { assert u.direct is .Skipped }
+        }
+    }
+}
+
+priv fn prepared(show: bool) -> graphql_client.Operation<shop.ConditionalData,shop.ConditionalReader>
+    fails { graphql_client.Error, shop.ConversionError } {
+    let v = shop.ConditionalVariables { show: .Value(show) }
+    shop.conditional(v)?
+}
+
+priv fn reverse_replies() -> (graphql_client.Response<shop.ConditionalData>,graphql_client.Response<shop.ConditionalData>)
+    fails { graphql_client.Error, shop.ConversionError } {
+    let first = prepared(true)?
+    let second = prepared(false)?
+    let skipped = graphql_client.decode_response(second,wrap("{\"user\":{\"name\":\"Ada\"}}"))?
+    let raw = wrap("{\"user\":{\"name\":\"Bob\",\"label\":\"B\"}}")
+    provide { graphql_client.Recording([.Ok(move raw)]) } {
+        let active = graphql_client.execute(first)?
+        (move active,move skipped)
+    }
+}
+
+test "result consumer owns opposite choices and results beyond the transport" {
+    let (active,skipped) = reverse_replies()?
+    assert graphql_client.require_data(active)?.user is .Some(a) && a.name == "Bob" && a.label is .Present(.Some(s)) && s == "B"
+    assert graphql_client.require_data(skipped)?.user is .Some(b) && b.name == "Ada" && b.label is .Skipped
+}
+
+test "result consumer partial, absent, null and malformed data keep envelope diagnostics" {
+    let op = prepared(true)?
+    let errors = "\"errors\":[{\"message\":\"sensitive-message\",\"path\":[\"user\",\"label\"]}],\"extensions\":{\"trace\":3}"
+    let partial = "{\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null}},$errors}"
+    let reply = graphql_client.decode_response(op,graphql_client.RawReply.json(partial))?
+    let strict = try graphql_client.require_data(reply)
+    assert strict is .Err(.Policy)
+    assert reply.data is .Value(d) && d.user is .Some(u) && u.name == "Ada" && u.label is .Present(.None)
+    assert reply.errors.len() == 1 && reply.errors[0].path == [.Key("user"),.Key("label")]
+    let absent = graphql_client.decode_response(op,graphql_client.RawReply.json("{$errors}"))?
+    let root = graphql_client.decode_response(op,graphql_client.RawReply.json("{\"data\":null,$errors}"))?
+    assert absent.data is .Absent && root.data is .Null
+    let raw = graphql_client.RawReply.json("{\"data\":{\"user\":{\"name\":\"secret-value\",\"label\":1}},$errors}")
+    raw.meta.status = .Some(200)
+    let .Err(error) = try graphql_client.decode_response(op,raw) else { assert false; return }
+    assert !"$error".contains("secret-value") && !"$error".contains("sensitive-message")
+    let .Model(m) = error else { assert false; return }
+    assert m.operation == "Conditional" && m.detail.path == [.Key("user"),.Key("label")] && m.detail.expected == "String"
+    assert m.errors[0].message == "sensitive-message" && m.meta.status == .Some(200)
+    assert m.extensions is .Some(e) && e.get("trace")?.as_i64() == .Some(3)
+}

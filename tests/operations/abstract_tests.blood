@@ -1,0 +1,83 @@
+namespace sample
+
+test "abstract consumer skips an impossible parent without reading a tag" {
+    let op = shop.skipped()?
+    let reply = graphql_client.decode_response(op,graphql_client.RawReply.json("{\"data\":{}}"))?
+    let data = graphql_client.require_data(reply)?
+    assert data.nodes is .Skipped && data.future is .Skipped
+}
+
+test "abstract consumer union aliases, interface wrappers and no implementors" {
+    let op = shop.animals()?
+    assert !op.request().document().contains("_gql_type")
+    let pets = "[{\"kind\":\"Dog\",\"sound\":\"woof\"},{\"kind\":\"Cat\",\"sound\":\"meow\"}]"
+    let nodes = "[{\"kind\":\"Cat\",\"id\":null,\"profile\":null,\"display\":\"cat\"},{\"kind\":\"Dog\",\"id\":\"42\",\"profile\":{\"name\":\"Ada\"},\"display\":\"dog\"}]"
+    let future = "{\"kind\":\"First\",\"code\":\"new\"}"
+    let body = "{\"data\":{\"pets\":$pets,\"nodes\":$nodes,\"future\":$future}}"
+    let reply = graphql_client.decode_response(op,graphql_client.RawReply.json(body))?
+    let data = graphql_client.require_data(reply)?
+    assert data.pets[0] is .Dog(d) && d.sound == "woof" && d.kind == "Dog"
+    assert data.pets[1] is .Cat(c) && c.sound == "meow" && c.kind == "Cat"
+    assert data.nodes[0] is .Cat(n) && n.id.is_none() && n.profile.is_none()
+    assert data.nodes[1] is .Dog(m) && m.id == "42" && m.profile.name == "Ada"
+    assert data.future is .Some(.Unknown { type_name, common }) && type_name == "First" && common.code == "new"
+}
+
+test "abstract consumer unknown interface objects keep only unrestricted fields" {
+    let op = shop.animals()?
+    let nodes = "[{\"kind\":\"Team\",\"id\":\"007\",\"profile\":{\"name\":\"Kit\"}},{\"kind\":\"Group\",\"id\":null,\"profile\":null}]"
+    let body = "{\"data\":{\"pets\":[],\"nodes\":$nodes,\"future\":null}}"
+    let reply = graphql_client.decode_response(op,graphql_client.RawReply.json(body))?
+    let data = graphql_client.require_data(reply)?
+    let .Unknown { type_name, common } = data.nodes[0] else { assert false; return }
+    assert type_name == "Team" && common.kind == "Team" && common.id == .Some("007")
+    assert common.profile is .Some(c) && c.name == "Kit"
+    assert data.nodes[1] is .Unknown { type_name: name, common: u } && name == "Group" && u.id.is_none()
+}
+
+test "abstract consumer missing, null and non-string tags fail on their actual key" {
+    let op = shop.auto()?
+    assert op.request().document().contains("_gql_type: __typename")
+    let cases: Vec<(str,Option<std.json.Kind>)> = [
+        ("{}",.None),("{\"_gql_type\":null}",.Some(.Null)),("{\"_gql_type\":7}",.Some(.Number))
+    ]
+    for row in cases {
+        let (item,actual) = row
+        let body = "{\"data\":{\"pets\":[$item],\"future\":null}}"
+        let .Err(.Model(m)) = try graphql_client.decode_response(op,graphql_client.RawReply.json(body)) else {
+            assert false
+            return
+        }
+        assert m.detail.expected == "String!" && m.detail.actual == actual
+        assert m.detail.path == [.Key("pets"),.Index(0),.Key("_gql_type")]
+    }
+    let raw = "{\"data\":{\"pets\":[{\"_gql_type\":\"NewPet\"}],\"future\":{\"_gql_type\":\"Team\",\"code\":\"ok\"}}}"
+    let reply = graphql_client.decode_response(op,graphql_client.RawReply.json(raw))?
+    let data = graphql_client.require_data(reply)?
+    assert data.pets[0] is .Unknown { type_name, .. } && type_name == "NewPet"
+    assert data.future is .Some(.Unknown { type_name, common }) && type_name == "Team" && common.code == "ok"
+}
+
+test "abstract consumer synthesized alias is independent of conflicting authored fields" {
+    for a in [true,false] {
+        for b in [true,false] {
+            let op = shop.needs_a71c6b19(.{ a, b })?
+            let x = if a { ",\"_gql_type\":\"9\"" } else { "" }
+            let y = if b { ",\"_gql_type_1\":\"7\"" } else { "" }
+            let item = "{\"_gql_type_2\":\"Dog\"$x$y}"
+            let future = "{\"_gql_type_2\":\"Team\"$x$y}"
+            let body = if a || b { "{\"data\":{\"nodes\":[$item,$future]}}" } else { "{\"data\":{}}" }
+            let reply = graphql_client.decode_response(op,graphql_client.RawReply.json(body))?
+            let nodes = graphql_client.require_data(reply)?.nodes
+            if !a && !b { assert nodes is .Skipped; continue }
+            let .Present(list) = nodes else { assert false; return }
+            let .Dog(dog) = list[0] else { assert false; return }
+            if a { assert dog.gql_type is .Present(id) && id == "9" } else { assert dog.gql_type is .Skipped }
+            if b { assert dog.gql_type_1 is .Present(id) && id == "7" } else { assert dog.gql_type_1 is .Skipped }
+            let .Unknown { type_name, common } = list[1] else { assert false; return }
+            assert type_name == "Team"
+            if a { assert common.gql_type is .Present(.Some(id)) && id == "9" } else { assert common.gql_type is .Skipped }
+            if b { assert common.gql_type_1 is .Present(.Some(id)) && id == "7" } else { assert common.gql_type_1 is .Skipped }
+        }
+    }
+}

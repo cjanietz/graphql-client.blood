@@ -1,0 +1,64 @@
+namespace graphql_client_codegen
+
+priv fn result_type(plan: Plan, unit: Executable, field: Selected) -> str {
+    let m = field.member
+    let name = if field.child is .Some(id) { unit.models[id].name.clone() }
+               else if builtin(m.named_type) is .Some(primitive) { primitive.clone() }
+               else { plan.find(m.named_type).output.name.clone() }
+    let i = m.items.len()
+    while i > 0 {
+        i -= 1
+        if m.items[i] { name = "Option<$name>" }
+        name = "Vec<$name>"
+    }
+    if m.nullable { name = "Option<$name>" }
+    if field.guard != 1 { name = "graphql_client.Presence<$name>" }
+    move name
+}
+
+priv fn emit_records(plan: Plan, unit: Executable, mut b: Buffer) fails { OutputLimit } {
+    if !unit.bindings.is_empty() {
+        b.put("\npub struct ${unit.variables} {\n")?
+        for v in unit.bindings {
+            let m = v.member
+            let default = if m.required { "" } else { " = .Omit" }
+            b.put("    ${m.name}: ${member_type(plan,m,false)}$default\n")?
+        }
+        b.put("}\n")?
+    }
+    for model in unit.models {
+        if model.fallback is .Some(id) {
+            b.put("\npub enum ${model.name} {\n")?
+            for v in model.variants {
+                b.put("    ${v.name}(${unit.models[v.model].name}),\n")?
+            }
+            b.put("    Unknown { type_name: str, common: ${unit.models[id].name} }\n}\n")?
+            continue
+        }
+        b.put("\npub struct ${model.name} {\n")?
+        for field in model.fields {
+            b.put("    ${field.member.name}: ${result_type(plan,unit,field)}\n")?
+        }
+        b.put("}\n")?
+    }
+}
+
+fn render_operations(t: Target, plan: Plan, ops: Vec<Dependencies>, mut files: Vec<File>, mut log: Log)
+    fails { Stop } {
+    let left = t.limits.output_bytes
+    for f in files { left -= f.text.len() }
+    for op in ops {
+        let b = Buffer { ns: t.ns.clone(), left: left, operation: true }
+        try {
+            emit_records(plan,op.client,mut b)?
+            emit_readers(plan,op.client,mut b)?
+            emit_factory(plan,op.name,op.client,mut b)?
+        } catch { OutputLimit {} => {
+            log.issue("render ${op.name}","OUTPUT_BYTES","Generated files exceed limits.outputBytes",op.client.site.clone())
+            fail Stop {}
+        } }
+        left = b.left
+        files.push(.{ path: op.client.file.clone(), text: b.text })
+    }
+    files.sort_by { a, b => a.path.cmp(b.path) }
+}

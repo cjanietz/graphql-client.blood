@@ -5,6 +5,7 @@ struct Prepared {
     out: str
     files: Vec<graphql_client_codegen.File>
     limit: u64 = 33554432
+    full: bool = false
 }
 
 priv fn location(site: graphql_client_codegen.Site) -> str {
@@ -24,7 +25,7 @@ priv fn diagnostics(name: str, report: graphql_client_codegen.Report) needs { st
         if !at.is_empty() { line.push(" $at") }
         if !d.coordinate.is_empty() { line.push(" ${d.coordinate}") }
         if d.severity == .Warning || d.code == "UNCHECKED_LITERAL" || d.stage == "operations"
-            || d.stage == "plan" || d.stage == "render" || d.stage == "sources" {
+            || d.stage == "plan" || d.stage.starts_with("render") || d.stage == "sources" || d.stage == "discriminator" {
             line.push(" ${d.message}")
         }
         for other in d.related { line.push(" (related ${location(other)})") }
@@ -33,20 +34,29 @@ priv fn diagnostics(name: str, report: graphql_client_codegen.Report) needs { st
     if report.truncated { std.sys.Stdio.eprintln("$name diagnostics truncated") }
 }
 
-fn prepare(p: Project) -> Vec<Prepared> needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+fn prepare(p: Project, shared_only: bool) -> Vec<Prepared> needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
     let prepared: Vec<Prepared> = []
+    if !shared_only {
+        for item in p.targets {
+            if item.target.mode != .Operations {
+                fail problem(item.target.name,"full","emitter unavailable for this mode. Use --shared-only for shared types.")
+            }
+        }
+    }
     for item in p.targets {
         let sources = discover(p,item)?
         let t = item.target
-        match move graphql_client_codegen.generate(t,sources) {
+        let result = if shared_only { graphql_client_codegen.generate_shared(t,sources) }
+                     else { graphql_client_codegen.generate(t,sources) }
+        match move result {
             .Ok(output) => {
                 diagnostics(t.name,output.notices)
                 let cap = if t.limits.output_bytes > 33554432 { t.limits.output_bytes } else { 33554432u64 }
-                prepared.push(.{ name: t.name.clone(), out: item.out.clone(), files: output.files, limit: cap })
+                prepared.push(.{ name: t.name.clone(), out: item.out.clone(), files: output.files, limit: cap, full: !shared_only })
             },
             .Err(report) => {
                 diagnostics(t.name,report)
-                fail problem(t.name,"shared","generation failed")
+                fail problem(t.name,if shared_only { "shared" } else { "full" },"generation failed")
             }
         }
     }

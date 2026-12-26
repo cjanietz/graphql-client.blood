@@ -1,0 +1,248 @@
+namespace graphql_client_codegen
+
+fn operation_sources(schema: str, query: str) -> Sources {
+    .{ schema: .Sdl([.{ name: "schema.graphqls", text: schema.clone() }]),
+       documents: [.{ name: "op.graphql", text: query.clone() }] }
+}
+
+test "operations retain owned inputs and results after releasing all syntax and schema owners" {
+    let ops = inspect_operations(shop_target(),profile_sources())
+    let q = ops[1].client
+    assert q.kind == "query" && q.root == "Query" && q.models.len() == 3
+    assert q.site.source == "operations/profile_with_fragment.graphql" && q.site.line == 1
+    let fragment = "operations/fragments/user_fields.graphql"
+    assert q.fragments[0].origin is .Source { name, .. } && name == fragment
+    assert q.bindings[1].member.wire == "first" && q.bindings[1].member.required
+    assert q.bindings[1].uses[0].origin is .Source { name, .. } && name == fragment
+    let user = q.models[0].fields[0]
+    assert user.member.nullable && user.child == .Some(1) && user.coordinate == "Query.user"
+    let label = q.models[1].fields[1]
+    assert label.member.wire == "label" && label.field == "nickname" && label.coordinate == "User.nickname"
+    assert label.sites[0].origin is .Source { name, .. } && name == fragment
+    let posts = q.models[1].fields[2]
+    assert posts.member.items == [false] && !posts.member.nullable && posts.child == .Some(2)
+    assert q.models[2].fields[0].coordinate == "Post.title"
+    let mutations = inspect_operations(shop_target(),.{ schema: .Snapshot(operations_json()), documents: operations_docs() })
+    let m = mutations[1].client
+    assert m.kind == "mutation" && m.root == "Mutation"
+    assert m.bindings[0].default_value.is_none()
+    assert m.bindings[1].default_value is .Some(n) && n.kind == .StringValue && n.value == "default"
+    assert m.bindings[2].default_value is .Some(n) && n.kind == .BooleanValue && n.value == "true"
+}
+
+test "operations retain explicit null, false and interned presence predicates" {
+    let ops = inspect_operations(shop_target(),operation_sources(
+        "type Query { names(s: String): [[String]!]! }",
+        "query Names($$s: String = null, $$show: Boolean = false) { a:names(s:$$s) @include(if:$$show) b:names @include(if:$$show) }"))
+    let q = ops[0].client
+    assert q.bindings[0].default_value is .Some(n) && n.kind == .NullValue
+    assert q.bindings[1].default_value is .Some(n) && n.value == "false"
+    assert q.predicates.nodes.len() == 1 && q.predicates.nodes[0].variable == "show"
+    assert q.models[0].fields[0].guard == 2 && q.models[0].fields[1].guard == 2
+    assert q.models[0].fields[0].member.items == [false,true]
+}
+
+fn operation_errors(t: Target, s: Sources) -> Report {
+    let .Err(report) = generate(t,s) else { assert false; return .{} }
+    move report
+}
+
+test "operations an invalid sibling rejects the entire file set with stable sites" {
+    let cases: Vec<(str,str)> = [
+        ("query Bad { missing }","UNKNOWN_FIELD"),
+        ("query Bad { ...Gone }","UNKNOWN_FRAGMENT"),
+        ("query Bad { ...F } fragment F on Query { ...F }","FRAGMENT_CYCLE"),
+        ("{ __typename }","ANONYMOUS_OPERATION"),
+        ("query Profile { __typename }","DUPLICATE_OPERATION"),
+        ("subscription Watch { __typename }","SUBSCRIPTION"),
+        ("query Bad { ... @defer { __typename } }","INCREMENTAL_DELIVERY"),
+        ("query Bad { __typename @stream }","INCREMENTAL_DELIVERY")
+    ]
+    for row in cases {
+        let (extra,code) = row
+        let s = profile_sources()
+        s.documents.push(.{ name: "z.graphql",text: "\n$extra" })
+        for _ in 0..2 {
+            s.documents.reverse()
+            let report = operation_errors(shop_target(),s)
+            let d = report.issues[0]
+            assert d.code == code && d.target == "shop" && !d.stage.is_empty()
+            assert d.primary.source == "z.graphql" && d.primary.line == 2 && d.primary.column > 0
+            if code == "DUPLICATE_OPERATION" {
+                assert d.related[0].source == "operations/profile.graphql" && d.related[0].column == 7
+            }
+            if code == "UNKNOWN_FIELD" { assert d.related[0].source.starts_with("schema/") }
+        }
+    }
+    let s = profile_sources()
+    s.documents.push(.{ name: "z.graphql", text: "query Z { bad }" })
+    s.documents.push(.{ name: "a.graphql", text: "query A { bad }" })
+    let report = operation_errors(shop_target(),s)
+    assert report.issues.len() == 2 && report.issues[0].primary.source == "a.graphql"
+    assert report.issues[1].primary.source == "z.graphql"
+}
+
+fn check_standalone(s: Sources, op: Dependencies) {
+    let alone = Sources { schema: s.schema.clone(), documents: [.{ name: "standalone", text: op.client.document.clone() }] }
+    let fresh = inspect_operations(shop_target(),alone)
+    assert fresh.len() == 1 && fresh[0].name == op.name && fresh[0].client.document == op.client.document
+    assert fresh[0].client.printer == 1
+}
+
+test "operations print a standalone query with both spread occurrences but only one definition" {
+    let s = profile_sources()
+    let ops = inspect_operations(shop_target(),s)
+    let query = "query Profile($$id: ID!, $$first: Int!) { user(id: $$id) { name label: nickname posts(first: $$first) { title } } }"
+    assert ops[0].client.document == query && query.len() == 111
+    let body = "query ProfileWithFragment($$id: ID!, $$first: Int!) { user(id: $$id) { ...UserFields ...UserFields } }"
+    let fragment = "fragment UserFields on User { name label: nickname posts(first: $$first) { title } }"
+    assert ops[1].client.document == "$body $fragment"
+    for op in ops { check_standalone(s,op) }
+}
+
+test "operations print only the transitive closure and keep mutation occurrences in order" {
+    let mutation = "mutation Update($$early: Boolean!) { a: save @include(if: $$early) b: erase a: save }"
+    let s = operation_sources("type Query { id: ID } type Mutation { save: Boolean erase: Boolean }",
+        "query Read { ...A } fragment B on Query { id } $mutation fragment A on Query { ...B ...B }")
+    let ops = inspect_operations(shop_target(),s)
+    assert ops.len() == 2 && ops[1].client.document == mutation
+    assert ops[1].client.models[0].fields.len() == 2
+    assert ops[0].client.document == "query Read { ...A } fragment A on Query { ...B ...B } fragment B on Query { id }"
+    for op in ops { check_standalone(s,op) }
+}
+
+priv fn names(s: Sources) -> Vec<str> {
+    let t = shop_target()
+    let log = Log { name: t.name.clone(), limit: t.limits.issues }
+    let rows: Vec<str> = []
+    try {
+        let a = analyze_for(t,s,true,false,|_, _| { false },mut log)?
+        let plan = reachable(t,s,a,mut log)?
+        let symbols = allocate(t,mut plan)
+        name_operations(mut a.operations,mut symbols)
+        let paths: Vec<str> = []
+        let declared = Map.new<str,bool>()
+        for op in a.operations {
+            let client = op.client
+            assert client.file != "operations/package.blood"
+            paths.push(client.file.clone())
+            rows.push("${op.name}/${client.file}/${client.factory}/${client.companion}")
+            for item in [client.factory.clone(),client.companion.clone(),client.models[0].name.clone(),client.models[0].reader.clone()] {
+                assert !declared.contains(item) && !reserved(item)
+                declared.insert(item.clone(),true)
+            }
+            if op.name == "Read" {
+                assert client.models[0].name != "ReadData" && plan.find("ReadData").input.name == "ReadData"
+                let fields = client.models[0].fields
+                assert fields[0].member.name == "user_id" && fields[1].member.name.starts_with("user_id_")
+                assert fields[2].member.name.starts_with("type_") && fields[2].member.wire == "type"
+                assert client.bindings[0].member.name != client.bindings[1].member.name
+                rows.push("${client.models[0].name}/${fields[1].member.name}/${fields[2].member.name}")
+            }
+            if op.name == "EncodeReadData" { assert client.factory != plan.find("ReadData").input.adapter }
+        }
+        assert filenames_valid(paths)
+        move rows
+    } catch { Stop {} => { assert false; [] } }
+}
+
+test "operations names preserve distinct paths, keywords, helpers and shared types in either order" {
+    let s = operation_sources("type Query { id(p: ReadData): ID } input ReadData { id: ID }",
+        "query Read($$userID: ReadData, $$user_id: ReadData) { userID: id(p:$$userID) user_id: id(p:$$user_id) type: id }")
+    s.documents.push(.{ name: "other", text: "query read { id } query ReadWithOptions { id } query package { id } query EncodeReadData { id }" })
+    let original = names(s)
+    s.documents.reverse()
+    s.documents[0].name = "a"
+    assert original == names(s)
+}
+
+fn full_files(t: Target, s: Sources) -> Vec<File> {
+    let .Ok(g) = generate(t,s) else { assert false; return [] }
+    g.files
+}
+
+test "operations output and document budgets are inclusive and target wide" {
+    let s = profile_sources()
+    let t = shop_target()
+    let files = full_files(t,s)
+    assert files.len() == 3 && files[1].path == "operations/profile_with_fragment.blood"
+    t.limits.output_bytes = 0
+    for f in files { t.limits.output_bytes += f.text.len() }
+    assert full_files(t,s).len() == 3
+    t.limits.output_bytes -= 1
+    let d = operation_errors(t,s).issues[0]
+    assert d.stage == "render ProfileWithFragment" && d.primary.line == 1 && d.code == "OUTPUT_BYTES"
+    t.limits.issues = 0
+    let report = operation_errors(t,s)
+    assert report.truncated && report.issues.is_empty()
+    t.limits.issues = 2
+    t.limits.output_bytes = 111
+    let print_error = operation_errors(t,s).issues[0]
+    assert print_error.stage == "print ProfileWithFragment" && print_error.code == "PRINT_BYTE_LIMIT"
+}
+
+test "operations repeated fragment and predicate work has a finite inclusive boundary" {
+    let t = shop_target()
+    let s = operation_sources("type Query { ok: Boolean }",
+        "query Read($$yes:Boolean!) { ...F @include(if:$$yes) ...F @include(if:$$yes) } fragment F on Query { ok }")
+    let good = 10000u64
+    let bad = 0u64
+    while good - bad > 1 {
+        t.limits.work = bad + (good-bad)/2
+        if generate(t,s).is_ok() { good = t.limits.work } else { bad = t.limits.work }
+    }
+    t.limits.work = good
+    assert generate(t,s).is_ok()
+    t.limits.work = good-1
+    let d = operation_errors(t,s).issues[0]
+    assert d.primary.source == "op.graphql" && d.stage.contains("Read")
+    let left = OpBudget { name: "Read", at: .{ source: "op.graphql" }, left: 1 }
+    let log = Log { name: "shop", limit: 1 }
+    assert (try left.spend(1,"shape",mut log)).is_ok() && left.left == 0
+    assert (try left.spend(1,"conditions",mut log)).is_err()
+    assert log.failed && log.report.issues[0].stage == "conditions Read"
+}
+
+priv fn compare_output(t: Target, s: Sources, files: Vec<File>, docs: Map<str,str>) {
+    let result = full_files(t,s)
+    assert files.len() == result.len()
+    for i in 0..files.len() {
+        assert files[i].path == result[i].path && files[i].text == result[i].text
+        assert !result[i].text.contains("birthday")
+    }
+    let ops = inspect_operations(t,s)
+    assert ops.len() == docs.len()
+    for op in ops {
+        assert docs.get_view(op.name) is .Some(doc) && doc == op.client.document
+    }
+}
+
+test "operations unchanged files and transmitted documents for equivalent input sets" {
+    let t = shop_target()
+    for profile in [true,false] {
+        let schema = if profile { profile_sdl() } else { operations_sdl() }
+        let s = Sources { schema: .Sdl(schema.clone()), documents: if profile { profile_docs() } else { operations_docs() } }
+        let files = full_files(t,s)
+        let docs = Map.new<str,str>()
+        for op in inspect_operations(t,s) { docs.insert(op.name.clone(),op.client.document.clone()) }
+        assert docs.len() == 2 && schema.len() > 1
+        schema.reverse()
+        s.documents.reverse()
+        for i in 0..schema.len() {
+            schema[i].name = "moved/$i.graphqls"
+            schema[i].text = schema[i].text.replace("\n","\r\n")
+        }
+        for i in 0..s.documents.len() {
+            s.documents[i].name = "another/$i.graphql"
+            s.documents[i].text = s.documents[i].text.replace("\n","\r\n")
+        }
+        s.schema = .Sdl(schema.clone())
+        compare_output(t,s,files,docs)
+        schema.push(.{ name: "extra.graphqls", text: "scalar Unused extend type User { birthday: Unused } input ProfileData { x: ID }" })
+        t.scalars.insert("Unused",.Typed { input: "ProfileData", output: "HealthData", encode: "profile", decode: "health" })
+        s.schema = .Sdl(move schema)
+        compare_output(t,s,files,docs)
+        s.schema = if profile { .Snapshot(profile_json()) } else { .Snapshot(operations_json()) }
+        compare_output(t,s,files,docs)
+    }
+}

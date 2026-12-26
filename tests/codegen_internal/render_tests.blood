@@ -1,7 +1,7 @@
 namespace graphql_client_codegen
 
 priv fn emitted(t: Target, s: Sources) -> Vec<File> {
-    let .Ok(result) = generate(t,s) else { assert false; return [] }
+    let .Ok(result) = generate_shared(t,s) else { assert false; return [] }
     result.files
 }
 
@@ -51,9 +51,9 @@ test "codegen emission unused definitions cannot change operation output" {
     let source = buffers("$base $extra",query)
     equal_files(expected,emitted(t,source))
     t.mode = .Both
-    assert generate(t,source) is .Err(report) && report.issues[0].code == "MISSING_SCALAR"
+    assert generate_shared(t,source) is .Err(report) && report.issues[0].code == "MISSING_SCALAR"
     t.mode = .Dsl
-    assert generate(t,buffers("$base $extra","")).is_err()
+    assert generate_shared(t,buffers("$base $extra","")).is_err()
 }
 
 test "codegen emission output limit and empty groups" {
@@ -64,14 +64,14 @@ test "codegen emission output limit and empty groups" {
     t.limits.output_bytes = files[0].text.len()
     equal_files(files,emitted(t,s))
     t.limits.output_bytes -= 1
-    assert generate(t,s) is .Err(report) && report.issues[0].code == "OUTPUT_BYTES"
+    assert generate_shared(t,s) is .Err(report) && report.issues[0].code == "OUTPUT_BYTES"
     let all = sample_inputs(t.mode)
     let group = emitted(target_for(t.mode),all)
     t.limits.output_bytes = 0
     for f in group { t.limits.output_bytes += f.text.len() }
     equal_files(group,emitted(t,all))
     t.limits.output_bytes -= 1
-    assert generate(t,all).is_err()
+    assert generate_shared(t,all).is_err()
 }
 
 test "codegen emission comment safety recursive layout and invalid cycles" {
@@ -87,6 +87,6 @@ test "codegen emission comment safety recursive layout and invalid cycles" {
     assert inputs.contains("back: graphql_client.Input<Box<Link>>")
     assert inputs.contains("parent: graphql_client.Input<Parent>") && !inputs.contains("Box<Parent>")
     assert inputs.contains("cells: Vec<Vec<Option<i32>>>")
-    assert generate(t,buffers("type Query { id: ID } input Bad { next: Bad! }","")) is .Err(e)
+    assert generate_shared(t,buffers("type Query { id: ID } input Bad { next: Bad! }","")) is .Err(e)
         && e.issues[0].stage == "schema"
 }

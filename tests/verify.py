@@ -10,7 +10,9 @@ from checks import (ROOT, CheckError, cache_packages, check_and_lint, fetch_lock
 from cli import verify_cli
 from codegen import verify_codegen
 from consumers import verify_consumers
+from example_generation import generate_examples
 from interop import stage_server, verify_server
+from operations import verify_operations
 from profile import verify_profile
 from publication import verify_publication
 from reference import verify_reference
@@ -54,24 +56,28 @@ def verify(work):
             required_suite(workspace, "Runtime", mode, "graphql_client.runtime ", 30)
     with stage("Shared generation and runtime-only Git consumers"):
         verify_codegen(work / "codegen")
+    with stage("Named operation generation and runtime-only Git consumer"):
+        verify_operations(work / "operations")
     with stage("Offline command"):
-        verify_cli(work / "cli", work / "codegen/direct")
+        verify_cli(work / "cli", work / "codegen/direct", work / "operations/direct")
     with stage("Publication and rollback"):
         verify_publication(work / "publication", work / "cli")
     with stage("Reference fixtures"):
         verify_reference()
     for mode in ("debug", "release"):
+        with stage(f"Generate examples {mode}"):
+            generated = generate_examples(work / mode / "examples", mode, work / "cli" / f"blood-gql-{mode}")
         with stage(f"Profile {mode}"):
             request = verify_profile(work / mode / "profile", mode)
         with stage(f"Server {mode}"):
             verify_server(work / mode / "server", mode, request)
         for name in CONSUMERS:
             with stage(f"{name} consumer {mode}"):
-                observed = verify_runtime_consumer(work / mode / name, name, mode)
+                observed = verify_runtime_consumer(work / mode / name, name, mode, generated)
             with stage(f"{name} server and reply {mode}"):
                 round_trip(work / mode / f"{name}-server", mode, name, observed)
     with stage("Git consumers"):
-        verify_consumers(work / "consumers")
+        verify_consumers(work / "consumers", generated=generated)
 
 
 if __name__ == "__main__":

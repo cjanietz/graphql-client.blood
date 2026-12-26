@@ -1,0 +1,194 @@
+namespace graphql_client_codegen
+
+// Full output owns a flat set of models. Indices always refer to the current
+// operation. A schema object can occur with a different shape at every path.
+struct Binding {
+    member: Member
+    default_value: Option<graphql.Node> = .None
+    condition: bool = false
+    uses: Vec<Mark> = []
+}
+
+struct Selected {
+    member: Member
+    field: str
+    coordinate: str
+    sites: Vec<Mark> = []
+    child: Option<u64> = .None
+    // 0 and 1 are Never and Always. Other values index interned predicates.
+    guard: u64 = 1
+}
+
+struct Variant { wire: str, model: u64, name: str = "" }
+struct Leaf { wire: str, reader: str }
+
+struct Model {
+    wire: str
+    path: str
+    suffix: str
+    fields: Vec<Selected> = []
+    variants: Vec<Variant> = []
+    abstract_type: bool = false
+    fallback: Option<u64> = .None
+    tag: str = ""
+    name: str = ""
+    reader: str = ""
+}
+
+struct Executable {
+    kind: str = ""
+    root: str = ""
+    site: Site = .{}
+    fragments: Vec<Mark> = []
+    bindings: Vec<Binding> = []
+    models: Vec<Model> = []
+    leaves: Vec<Leaf> = []
+    leaf_ids: Map<str,u64> = Map.new<str,u64>()
+    predicates: Predicates = .{}
+    document: str = ""
+    printer: u64 = 0
+    synthetic: str = ""
+    file: str = ""
+    factory: str = ""
+    companion: str = ""
+    variables: str = ""
+    flags: str = ""
+}
+
+struct OpBudget {
+    name: str
+    at: Site
+    left: u64
+}
+
+fn OpBudget.spend(mut budget: OpBudget, n: u64, stage: str, mut log: Log) fails { Stop } {
+    if n > budget.left {
+        log.issue("$stage ${budget.name}","OPERATION_WORK","Operation exceeds its share of limits.work",budget.at.clone())
+        fail Stop {}
+    }
+    budget.left -= n
+}
+
+priv fn variable_binding(v: graphql.analyze.VariablePlan, mut budget: OpBudget, mut log: Log) -> Binding fails { Stop } {
+    budget.spend(1,"variables",mut log)?
+    let item = Binding { member: typed_member(v.name().to_owned(),v.required(),v.type_ref()) }
+    budget.spend(v.use_count(),"variables",mut log)?
+    for i in 0..v.use_count() {
+        if v.use_at(i) is .Some(u) {
+            item.uses.push(.{ origin: u.site().origin() })
+            if u.declaration() is .Some(d) && d.coordinate() is .Some(c)
+                && (c == "@include(if:)" || c == "@skip(if:)") { item.condition = true }
+        }
+    }
+    if v.default_value() is .Some(value) {
+        item.default_value = .Some(value.syntax().to_owned())
+    }
+    move item
+}
+
+fn count_syntax(node: graphql.Node, mut budget: OpBudget, mut log: Log) fails { Stop } {
+    budget.spend(1,"syntax",mut log)?
+    for child in node.children { count_syntax(child,mut budget,mut log)? }
+}
+
+priv fn select_field(f: graphql.analyze.FieldPlan, mut state: Executable, mut budget: OpBudget, mut log: Log)
+    -> Selected fails { Stop } {
+    budget.spend(1,"shape",mut log)?
+    let d = f.declaration()
+    let item = Selected {
+        member: typed_member(f.key().to_owned(),true,f.type_ref()), field: f.name().to_owned(),
+        coordinate: d.coordinate() ?? f.name().to_owned()
+    }
+    budget.spend(f.occurrence_count(),"shape",mut log)?
+    for i in 0..f.occurrence_count() {
+        if f.occurrence_at(i) is .Some(o) { item.sites.push(.{ origin: o.site().origin() }) }
+    }
+    item.guard = match f.presence() {
+        .Always => 1u64, .Never => 0u64,
+        .Conditional(c) => remember(c,mut state.predicates,mut budget,mut log)?
+    }
+    move item
+}
+
+@derive(Copy)
+priv struct Pending {
+    shape: graphql.analyze.SelectionShape
+    id: u64
+}
+
+// Iteration keeps even a long chain of nested fragments off the call stack.
+priv fn retain_shapes(root: graphql.analyze.SelectionShape, written: Written, mut state: Executable,
+                      mut budget: OpBudget, mut log: Log) fails { Stop } {
+    state.models.push(.{ wire: state.root.clone(), path: budget.name.clone(), suffix: "" })
+    let todo: Vec<Pending> = [Pending { shape: root, id: 0 }]
+    while todo.try_pop() is .Some(pending) {
+        budget.spend(1,"shape",mut log)?
+        let shape = pending.shape
+        let parent = pending.id
+        let abstract_type = shape.definition().kind() != .ObjectTypeDefinition
+        state.models[parent].abstract_type = abstract_type
+        for i in 0..shape.discriminator_count() {
+            if shape.discriminator_at(i) is .Some(tag) && tag.coverage == .Unrestricted {
+                state.models[parent].tag = tag.key.to_owned()
+                break
+            }
+        }
+        for i in 0..shape.len() {
+            let .Some(branch) = shape.at(i) else { continue }
+            let owner = parent
+            if abstract_type {
+                budget.spend(1,"shape",mut log)?
+                owner = state.models.len()
+                let wire = branch.object().name().to_owned()
+                let path = "${state.models[parent].path}<$wire>"
+                let suffix = "${state.models[parent].suffix}${spelling(wire,true)}"
+                budget.spend(path.len(),"shape",mut log)?
+                state.models[parent].variants.push(.{ wire: wire.clone(), model: owner })
+                state.models.push(.{ wire: move wire, path: move path, suffix: move suffix })
+            }
+            for j in 0..branch.len() {
+                let .Some(f) = branch.at(j) else { continue }
+                let field = select_field(f,mut state,mut budget,mut log)?
+                if f.children() is .Some(child) {
+                    let path = "${state.models[owner].path}.${f.key()}"
+                    budget.spend(path.len(),"shape",mut log)?
+                    let suffix = "${state.models[owner].suffix}${spelling(f.key(),true)}"
+                    for _ in field.member.items { suffix.push("Item") }
+                    let id = state.models.len()
+                    field.child = .Some(id)
+                    state.models.push(.{ wire: child.definition().name().to_owned(), path: move path, suffix: move suffix })
+                    if child.definition().kind() != .ObjectTypeDefinition {
+                        retain_unknown(written,f,id,mut state,mut budget,mut log)?
+                    }
+                    todo.push(.{ shape: child, id: id })
+                }
+                state.models[owner].fields.push(move field)
+            }
+        }
+    }
+}
+
+fn retain_plan(plan: graphql.analyze.OperationPlan, move schema: graphql.schema.SchemaView, share: u64, mut log: Log)
+    -> Executable fails { Stop } {
+    let h = plan.header()
+    let state = Executable { kind: h.kind().to_owned(), root: h.root().name().to_owned(), site: located(h.definition()) }
+    let .Some(name) = h.name() else { fail Stop {} }
+    let budget = OpBudget { name: name.to_owned(), at: state.site.clone(), left: share }
+    count_syntax(h.definition().syntax(),mut budget,mut log)?
+    let variables = plan.variables()
+    for i in 0..variables.len() {
+        if variables.at(i) is .Some(v) { state.bindings.push(variable_binding(v,mut budget,mut log)?) }
+    }
+    let fragments = plan.dependencies().fragments()
+    let written = Written { schema: schema, fragments: fragments }
+    budget.spend(fragments.len(),"fragments",mut log)?
+    for i in 0..fragments.len() {
+        if fragments.at(i) is .Some(f) {
+            count_syntax(f.syntax(),mut budget,mut log)?
+            state.fragments.push(.{ origin: f.origin() })
+            if graphql.ast.name(f.syntax()) is .Some(k) { written.ids.insert(k.to_owned(),i) }
+        }
+    }
+    retain_shapes(plan.result(),written,mut state,mut budget,mut log)?
+    move state
+}

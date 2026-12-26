@@ -4,6 +4,7 @@ import argparse
 import os
 import re
 import shutil
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -75,17 +76,46 @@ def install(dest, label, url, revision, env):
     return deps
 
 
+@contextmanager
+def operation_consumer(work, files, caller):
+    """Compile nested in-memory output and an inline caller in a runtime-only Git install."""
+    app = work / "app"
+    env = dict(os.environ, BLOOD_PKG_ALLOW_LOCAL="1")
+    url, revision = snapshot(work / "packages")
+    install(app, "runtime", url, revision, env)
+    original = (app / "package.lock").read_bytes()
+    for path, source in files.items():
+        target = app / "generated/shop" / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source)
+    (app / "lib.blood").write_text(caller)
+    yield app, env
+    require((app / "package.lock").read_bytes() == original, "Operation consumer changed its lock")
+    check_deps("runtime", offline_lock(app, env), revision)
+
+
+def compile_control(app, env, good, bad, diagnostic):
+    probe = app / "probe.blood"
+    probe.write_text(good)
+    run(app, "blood", "check", env=env)
+    probe.write_text(bad)
+    with rejected(diagnostic):
+        run(app, "blood", "check", env=env)
+    probe.unlink()
+
+
 def test_installation(dest, label, env, offline=False):
     suite = f"{label} offline" if offline else label
     test_members(dest, suite, {RUNTIME, *CONSUMERS[label]}, env)
     if label == "runtime":
         for mode in ("debug", "release"):
             tests = test_suite(dest, f"{suite} Git examples", mode, "sample.", env=env)
-            require(len(tests) >= 5 and any(t.startswith("sample.named example") for t in tests),
-                    f"{suite} {mode}: missing runtime-only examples")
+            for prefix in ("sample.named example", "sample.mutation example", "sample.fields.codec example"):
+                require(len(tests) >= 7 and any(t.startswith(prefix) for t in tests),
+                        f"{suite} {mode}: missing runtime-only example {prefix}")
 
 
-def verify_consumer(dest, label, url, revision, env):
+def verify_consumer(dest, label, url, revision, env, generated=None):
     deps = install(dest, label, url, revision, env)
     with rejected(f"{label}: unexpected package extra"):
         check_deps(label, [*deps, dict(deps[0], name="extra")], revision)
@@ -96,15 +126,25 @@ def verify_consumer(dest, label, url, revision, env):
         check_deps(label, changed, revision)
 
     if label == "runtime":
-        for example in ("encoder", "adapter", "named"):
+        from example_generation import install_examples
+        install_examples(dest, "release", ("shop", "edits", "fields"), generated)
+        for example in ("encoder", "adapter", "named", "mutation"):
             shutil.copyfile(ROOT / "examples" / f"{example}.blood.example", dest / f"{example}_tests.blood")
+        codecs = (ROOT / "tests/generated/app.blood").read_text()
+        (dest / "codecs.blood").write_text(codecs.replace("namespace sample", "namespace sample.fields"))
+        shutil.copyfile(ROOT / "tests/operations/codec_tests.blood", dest / "codec_tests.blood")
+        for path in dest.rglob("*"):
+            if ".blood" in path.relative_to(dest).parts:
+                continue
+            require(not path.is_file() or path.suffix in (".blood", ".lock"),
+                    f"Unexpected consumer input {path.name}")
     run(dest, "blood", "check", env=env)
     test_installation(dest, label, env)
     check_deps(label, offline_lock(dest, env), revision)
     test_installation(dest, label, env, offline=True)
 
 
-def verify_consumers(work, source=None):
+def verify_consumers(work, source=None, generated=None):
     env = os.environ.copy()
     if source is None:
         source = snapshot(work / "packages")
@@ -113,7 +153,7 @@ def verify_consumers(work, source=None):
         env.pop("BLOOD_PKG_ALLOW_LOCAL", None)
     url, revision = source
     for label in CONSUMERS:
-        verify_consumer(work / label, label, url, revision, env)
+        verify_consumer(work / label, label, url, revision, env, generated)
 
 
 if __name__ == "__main__":

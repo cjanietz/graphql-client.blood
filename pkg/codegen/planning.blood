@@ -63,10 +63,10 @@ priv fn use_of(d: graphql.schema.Declaration, key: str, input: bool) -> Need {
        coordinate: d.coordinate() ?? "" }
 }
 
-priv fn input_member(field: graphql.schema.Declaration, move r: graphql.schema.TypeRef) -> Member {
+fn typed_member(move wire: str, required: bool, move r: graphql.schema.TypeRef) -> Member {
     let m = Member {
-        wire: field.name().to_owned(), named_type: r.definition().name().to_owned(),
-        required: field.required() ?? false, nullable: r.nullable()
+        wire: move wire, named_type: r.definition().name().to_owned(),
+        required: required, nullable: r.nullable()
     }
     let inner = r.element_type()
     while inner is .Some(item) {
@@ -91,7 +91,7 @@ priv fn definition(d: graphql.schema.Declaration, mut queue: Vec<Need>) -> Defin
             item.members.push(.{ wire: field.name().to_owned() })
         } else if field.type_ref() is .Some(r) {
             queue.push(use_of(field, r.definition().name().to_owned(), true))
-            item.members.push(input_member(field, r))
+            item.members.push(typed_member(field.name().to_owned(),field.required() ?? false,r))
         }
     }
     item.members.sort_by { a, b => a.wire.cmp(b.wire) }
