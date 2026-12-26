@@ -1,0 +1,8 @@
+extend type User {
+  nickname: String
+  posts(first: Int!): [Post!]!
+}
+
+type Post {
+  title: String!
+}

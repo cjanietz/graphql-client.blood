@@ -1,0 +1,67 @@
+namespace profile_server
+
+@derive(std.Json)
+struct Incoming {
+    operationName: str
+    query: str
+    variables: std.json.Value
+}
+
+@derive(std.Json)
+struct People {
+    id: str = ""
+    first: i64 = -1
+}
+
+impl graphql_server.Resolver<str> for People {
+    fn resolve(mut people: Self, ctx: str, binding: u64, key: str, parent: graphql.Node,
+               args: graphql_server.Variables) -> Result<Option<graphql.Node>, graphql_server.Problem> {
+        if key == "user" {
+            let .Some(id) = args.values.get_view("id") else { return .Err(.{ message: "Missing ID" }) }
+            if id.kind != .StringValue { return .Err(.{ message: "Expected string ID" }) }
+            people.id = id.value.clone()
+            return .Ok(.Some(graphql_server.object_value("User")))
+        }
+        if key == "name" { return .Ok(.Some(graphql_server.string_value(ctx))) }
+        if key == "nickname" { return .Ok(.Some(graphql_server.null_value())) }
+        if key == "posts" {
+            let .Some(n) = args.values.get_view("first") else { return .Err(.{ message: "Missing first" }) }
+            if n.kind != .IntValue { return .Err(.{ message: "Expected integer first" }) }
+            people.first = try { std.num.parse_i64(n.value)? } catch {
+                std.Malformed { .. } => return .Err(.{ message: "Invalid first" }),
+                std.Overflow { .. } => return .Err(.{ message: "Overflow in first" })
+            }
+            return .Ok(.Some(graphql.Node {
+                kind: .ListValue, children: [graphql_server.object_value("Post")]
+            }))
+        }
+        if key == "title" { return .Ok(.Some(graphql_server.string_value("hello"))) }
+        .Ok(.None)
+    }
+}
+
+test "execute observed Profile" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.read_text("root.graphqls")?
+        let posts = std.sys.Fs.read_text("posts.graphqls")?
+        let request = std.json.decode<Incoming>(std.sys.Fs.read_text("request.json")?)?
+        let .Ok(schema) = graphql_server.compile_schema("$root\n$posts") else {
+            std.test.fail_msg("Cannot compile server schema")
+            return
+        }
+        let .Ok(query) = graphql_server.prepare(schema, request.query) else {
+            std.test.fail_msg("Cannot prepare the observed query")
+            return
+        }
+        let .Some(vars) = graphql_server.json_variables(request.variables) else {
+            std.test.fail_msg("Invalid variables")
+            return
+        }
+        let people = People {}
+        let reply = graphql_server.execute(schema, query, "", request.operationName, vars, "Ada", mut people)
+        assert reply.errors.is_empty()
+        std.sys.write_text("response.json", graphql_server.response_json(reply))?
+        std.sys.write_text("arguments.json", std.json.encode(people))?
+        std.sys.write_text("digest.txt", graphql_server.digest(request.query))?
+    }
+}

@@ -1,0 +1,39 @@
+namespace profile_checks
+
+priv fn indexed(inputs: Vec<graphql.SourceInput>) -> Result<graphql.DocumentIndex, graphql.DocumentReport> {
+    match move graphql.load_sources(inputs, graphql.Options {}, 5) {
+        .Ok(sources) => graphql.index_documents(move sources, 100, 5),
+        .Err(report) => .Err(move report)
+    }
+}
+
+priv fn operations(reverse: bool) -> Result<graphql.DocumentIndex, graphql.DocumentReport>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let inputs: Vec<graphql.SourceInput> = [
+        source("operations/profile.graphql")?,
+        source("operations/profile_with_fragment.graphql")?,
+        source("operations/fragments/user_fields.graphql")?
+    ]
+    if reverse { inputs.reverse() }
+    indexed(inputs)
+}
+
+test "profile cross-file fragment" {
+    provide { std.sys.Host } {
+        let .Ok(index) = operations(false)? else {
+            std.test.fail_msg("Cannot index the operation files")
+            return
+        }
+        assert index.operation_count() == 2 && index.fragment_count() == 1
+        assert index.operation("Profile") is .Some(op) && op.reachable(0, 1) is .Ok(f) && f.is_empty()
+        let .Some(variant) = index.operation("ProfileWithFragment") else {
+            std.test.fail_msg("Missing ProfileWithFragment")
+            return
+        }
+        // Each spread uses one unit, but both reach the same definition.
+        assert variant.reachable(1, 1) is .Err(r) && r.issues()[0].code == "SPREAD_LIMIT"
+        assert variant.reachable(2, 1) is .Ok(f) && f.len() == 1
+            && f[0].origin() is .Source { name, .. } && name == "operations/fragments/user_fields.graphql"
+        assert index.fragment("UserFields").is_some()
+    }
+}

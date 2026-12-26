@@ -1,0 +1,58 @@
+namespace profile_checks
+
+// Adapted from graphql.blood's public validation example. This path has no I/O.
+priv fn name_node(name: str) -> graphql.Node {
+    graphql.Node { role: .Name, kind: .Name, value: name.clone() }
+}
+
+priv fn variable(name: str, role: graphql.Role) -> graphql.Node {
+    graphql.Node { role, kind: .Variable, children: [name_node(name)] }
+}
+
+priv fn definition(name: str, type_name: str) -> graphql.Node {
+    graphql.Node { role: .VariableDefinitions, kind: .VariableDefinition, children: [
+        variable(name, .Variable),
+        graphql.Node { role: .Type, kind: .NonNullType, children: [
+            graphql.Node { role: .Type, kind: .NamedType, children: [name_node(type_name)] }
+        ] }
+    ] }
+}
+
+priv fn argument(name: str) -> graphql.Node {
+    graphql.Node { role: .Arguments, kind: .Argument, children: [name_node(name), variable(name, .Value)] }
+}
+
+priv fn field(name: str) -> graphql.Node {
+    graphql.Node { role: .Selections, kind: .Field, children: [name_node(name)] }
+}
+
+priv fn selections(move fields: Vec<graphql.Node>) -> graphql.Node {
+    graphql.Node { role: .SelectionSet, kind: .SelectionSet, children: move fields }
+}
+
+priv fn constructed(alias: str, with_first: bool) -> graphql.Node {
+    let op = graphql.Node { role: .Definitions, kind: .OperationDefinition, value: "query",
+        children: [name_node("Profile"), definition("id", "ID")] }
+    let posts = field("posts")
+    if with_first {
+        op.children.push(definition("first", "Int"))
+        posts.children.push(argument("first"))
+    }
+    posts.children.push(selections([field("title")]))
+    let nickname = graphql.Node { role: .Selections, kind: .Field, children: [
+        graphql.Node { role: .Alias, kind: .Name, value: alias.clone() }, name_node("nickname")
+    ] }
+    let user = field("user")
+    user.children.push(argument("id"))
+    user.children.push(selections([field("name"), move nickname, move posts]))
+    op.children.push(selections([move user]))
+    graphql.Node { kind: .Document, children: [move op] }
+}
+
+test "profile constructed without files" {
+    let root = constructed("label", true)
+    let printed = graphql.print.operation(.Detached(root), .Named("Profile"), graphql.print.Options {})
+    assert printed is .Ok(text) && text.contains("Profile($$id: ID!, $$first: Int!)")
+        && text.contains("user(id: $$id) { name label: nickname")
+        && text.contains("posts(first: $$first) { title }")
+}

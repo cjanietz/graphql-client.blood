@@ -1,0 +1,13 @@
+{
+  "data": {
+    "user": {
+      "name": "Ada",
+      "label": null,
+      "posts": [
+        {
+          "title": "hello"
+        }
+      ]
+    }
+  }
+}

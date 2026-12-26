@@ -1,0 +1,9 @@
+namespace graphql_client
+
+test "workspace runtime preserves response null" {
+    let .Object { keys, values } = std.json.Value.parse("{\"data\":null}")? else {
+        assert false
+        return
+    }
+    assert keys.len() == 1 && keys[0] == "data" && values[0] is .Null
+}

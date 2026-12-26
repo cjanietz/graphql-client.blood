@@ -1,0 +1,5 @@
+{
+  "operationName": "Profile",
+  "query": "query Profile($id: ID!, $first: Int!) { user(id: $id) { name label: nickname posts(first: $first) { title } } }",
+  "variables": { "id": "42", "first": 3 }
+}

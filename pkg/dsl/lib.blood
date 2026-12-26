@@ -1,0 +1,8 @@
+namespace graphql_client_dsl
+
+test "workspace DSL can print a constructed variable" {
+    let variable = graphql.Node { kind: .Variable, children: [
+        graphql.Node { kind: .Name, role: .Name, value: "id" }
+    ] }
+    assert graphql.print.value(variable, graphql.print.Options {}) is .Ok("$$id")
+}

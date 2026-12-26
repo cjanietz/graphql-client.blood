@@ -1,0 +1,16 @@
+Package {
+    name: "graphql_client_dsl"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "graphql_client", caps: [] }
+        Dep {
+            name: "graphql"
+            source: .Git {
+                url: "https://github.com/cjanietz/graphql.blood.git"
+                rev: "f5f2c9b95fd5315c3f3ade92e078b600c3786c38"
+            }
+            caps: []
+        }
+    ]
+}

@@ -1,0 +1,7 @@
+namespace blood_gql
+
+test "workspace command can read a config version in memory" {
+    let input = std.bytes.of_str("{\"version\":1}")
+    let version = std.json.Cursor.new(input).field("version")?
+    assert version.as_u64()? == 1
+}

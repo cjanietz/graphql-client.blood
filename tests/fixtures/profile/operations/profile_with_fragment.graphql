@@ -1,0 +1,6 @@
+query ProfileWithFragment($id: ID!, $first: Int!) {
+  user(id: $id) {
+    ...UserFields
+    ...UserFields
+  }
+}

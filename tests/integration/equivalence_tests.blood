@@ -1,0 +1,167 @@
+namespace profile_checks
+
+// Check every source against the contract, including absence vs. nullability.
+priv fn check_shape(plan: graphql.analyze.OperationPlan, name: str, alias: str)
+    needs { std.test.Asserts } {
+    assert plan.header().kind() == "query" && plan.header().name() == .Some(name)
+    assert plan.variables().len() == 2
+    assert plan.variables().named("id") is .Some(id) && id.type_ref().text() == "ID!"
+    assert plan.variables().named("first") is .Some(n) && n.type_ref().text() == "Int!"
+
+    let .Some(query) = plan.result().branch("Query") else {
+        std.test.fail_msg("Missing Query result")
+        return
+    }
+    let .Some(user) = query.field("user") else {
+        std.test.fail_msg("Missing Query.user")
+        return
+    }
+    assert query.len() == 1 && user.type_ref().text() == "User" && user.presence() is .Always
+    let .Some(shape) = user.children() else {
+        std.test.fail_msg("Missing user selection")
+        return
+    }
+    let .Some(fields) = shape.branch("User") else {
+        std.test.fail_msg("Missing User branch")
+        return
+    }
+    assert fields.len() == 3 && fields.field("name") is .Some(n)
+        && n.type_ref().text() == "String!" && n.presence() is .Always
+    assert fields.field(alias) is .Some(label) && label.declaration().coordinate() == .Some("User.nickname")
+        && label.type_ref().text() == "String" && label.presence() is .Always
+    let .Some(posts) = fields.field("posts") else {
+        std.test.fail_msg("Missing User.posts")
+        return
+    }
+    assert posts.type_ref().text() == "[Post!]!" && posts.presence() is .Always
+    assert posts.children() is .Some(items) && items.branch("Post") is .Some(post)
+        && post.len() == 1 && post.field("title") is .Some(title)
+        && title.type_ref().text() == "String!" && title.presence() is .Always
+}
+
+@derive(std.Json)
+struct Variables { id: str = "42", first: i32 = 3 }
+
+@derive(std.Json)
+struct Request { operationName: str, query: str, variables: Variables = Variables {} }
+
+priv fn prepare(move schema: graphql.schema.SchemaView, move input: graphql.validate.Input,
+                name: str, alias: str) -> Result<Request, graphql.DocumentReport> needs { std.test.Asserts } {
+    let doc = match move graphql.validate.document(schema, input, graphql.validate.Options {}) {
+        .Ok(valid) => move valid,
+        .Err(report) => return .Err(move report)
+    }
+    let plan = match move graphql.analyze.operation(doc, .Named(name), graphql.analyze.Options {}) {
+        .Ok(selected) => move selected,
+        .Err(report) => return .Err(move report)
+    }
+    check_shape(plan, name, alias)
+    if name == "ProfileWithFragment" {
+        assert plan.dependencies().fragments().len() == 1
+        assert plan.dependencies().spreads().len() == 2
+    } else {
+        assert plan.dependencies().fragments().len() == 0
+        assert plan.dependencies().spreads().len() == 0
+    }
+    let syntax: graphql.print.Input = match input {
+        .Indexed(index) => .Indexed(index),
+        .Detached(root) => .Detached(root)
+    }
+    assert graphql.print.format_version() == 1
+    match move graphql.print.operation(syntax, .Named(name), graphql.print.Options {}) {
+        .Ok(query) => .Ok(Request { operationName: name.clone(), query: move query }),
+        .Err(report) => .Err(move report)
+    }
+}
+
+priv fn checked_request(move schema: graphql.schema.SchemaView, move input: graphql.validate.Input,
+                        name: str, alias: str) -> Option<Request> needs { std.test.Asserts } {
+    match move prepare(schema, input, name, alias) {
+        .Ok(request) => .Some(move request),
+        .Err(report) => {
+            std.test.fail_msg(report.issues()[0].message)
+            .None
+        }
+    }
+}
+
+priv fn profile(kind: SchemaSource, detached: bool, output: str)
+    needs { std.test.Asserts, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let .Ok(schema) = load_schema(kind)? else {
+        std.test.fail_msg("Schema load failed")
+        return
+    }
+    let result = if detached {
+        let root = constructed("label", true)
+        checked_request(schema.view(), .Detached(root), "Profile", "label")
+    } else {
+        let .Ok(index) = operations(kind is .Reversed)? else {
+            std.test.fail_msg("Document indexing failed")
+            return
+        }
+        checked_request(schema.view(), .Indexed(index), "Profile", "label")
+    }
+    let .Some(request) = move result else { return }
+    std.sys.write_text("observed/$output.json", std.json.encode(request))?
+}
+
+test "profile SDL indexed" {
+    provide { std.sys.Host } { profile(.Split, false, "sdl-indexed")? }
+}
+test "profile SDL constructed" {
+    provide { std.sys.Host } { profile(.Split, true, "sdl-constructed")? }
+}
+test "profile snapshot indexed" {
+    provide { std.sys.Host } { profile(.Snapshot, false, "snapshot-indexed")? }
+}
+test "profile snapshot constructed" {
+    provide { std.sys.Host } { profile(.Snapshot, true, "snapshot-constructed")? }
+}
+
+test "profile reversed schema and executable files" {
+    provide { std.sys.Host } { profile(.Reversed, false, "reversed")? }
+}
+
+test "profile each printed operation stands alone" {
+    provide { std.sys.Host } {
+        let .Ok(schema) = load_schema(.Split)? else {
+            std.test.fail_msg("Cannot compile split SDL")
+            return
+        }
+        let .Ok(collection) = operations(false)? else {
+            std.test.fail_msg("Cannot index both operations")
+            return
+        }
+        for name in ["Profile", "ProfileWithFragment"] {
+            let .Some(first) = checked_request(schema.view(), .Indexed(collection), name, "label") else { return }
+            let .Ok(single) = indexed([.{ name: "printed.graphql", text: first.query.clone() }]) else {
+                std.test.fail_msg("Cannot reindex printed $name")
+                return
+            }
+            assert single.operation_count() == 1 && single.operation(name).is_some()
+            if name == "Profile" { assert single.fragment_count() == 0 }
+            else { assert single.fragment_count() == 1 && single.fragment("UserFields").is_some() }
+            let .Some(again) = checked_request(schema.view(), .Indexed(single), name, "label") else { return }
+            assert first.query == again.query
+        }
+    }
+}
+
+test "profile binding and alias controls" {
+    provide { std.sys.Host } {
+        let .Ok(schema) = load_schema(.Split)? else {
+            std.test.fail_msg("Cannot compile split SDL")
+            return
+        }
+        let root = constructed("label", true)
+        let .Some(request) = checked_request(schema.view(), .Detached(root), "Profile", "label") else { return }
+        request.variables = Variables { id: "a\"b" }
+        std.sys.write_text("observed/quoted.json", std.json.encode(request))?
+        request.variables = Variables { first: 7 }
+        std.sys.write_text("observed/page.json", std.json.encode(request))?
+
+        let renamed = constructed("display", true)
+        let .Some(alias) = checked_request(schema.view(), .Detached(renamed), "Profile", "display") else { return }
+        std.sys.write_text("observed/alias.json", std.json.encode(alias))?
+    }
+}

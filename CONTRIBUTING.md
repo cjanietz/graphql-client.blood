@@ -1,0 +1,75 @@
+# Contributing
+
+Use Blood **0.0.20**, Clang 16 or newer, Git, Python 3.9 or newer and a POSIX shell. The [CI workflow](.github/workflows/ci.yml) shows how to download and verify the pinned Apple silicon toolchain. The Python checks use only the standard library. Run the commands from the repository root.
+
+## Full verification
+
+```sh
+sh tests/verify.sh
+```
+
+This is the CI entry point. On a clean checkout it fetches the locked client and server packages into separate caches. It checks dependency resolution, compilation and lint, exercises all four Profile paths, runs the server and checks three fresh Git installations. Every test suite runs in debug and release. A failed stage or an empty test selection stops the run. The temporary builds and observed requests are removed on exit.
+
+The first dependency fetch and new Git consumers can require network access. To prepare the two caches separately, use the workspace and server fetch commands below. If a download was interrupted, repeat the corresponding fetch.
+
+## Workspace
+
+On a fresh checkout, confirm the compiler version and download the locked workspace dependencies.
+
+```sh
+blood -V
+blood pkg fetch
+```
+
+These checks can then run offline.
+
+```sh
+python3 -B tests/workspace.py
+blood check
+blood --frozen lint
+blood --frozen test
+blood --frozen test --release
+```
+
+The dependency check runs `blood pkg lock --offline` on a temporary copy. It compares the bytes with the checked-in lockfile, checks the package graph and rejects the older GraphQL parser even though it has the same version. The compiler needs an accepted `blood check` result before frozen tests.
+
+Only the HTTP adapter depends on Blood's HTTP package. Blood records transitive grants in the workspace manifest. Every grant path starts at `http`. Keep the runtime independent of GraphQL tooling and use named dependencies between siblings so consumers can install Git subpaths.
+
+For an intentional dependency change, review both GraphQL pins in the generator and DSL manifests, regenerate `package.lock` with `blood pkg lock` and update the matching revision and content checks in [the test helpers](tests/checks.py). Review the lockfile diff before sharing the change.
+
+## Profile integration
+
+After fetching the workspace dependencies, run the [reference fixture](tests/fixtures/profile/README.md) checks and both build modes.
+
+```sh
+python3 -B tests/reference.py
+python3 -B tests/profile.py
+```
+
+The test host runs in a temporary workspace with access to the schema and operation files. The outer verifier owns the expected JSON. Each build writes its own observations for SDL or strict introspection paired with indexed files or a constructed document. The verifier compares all four, checks the ordering, variable and alias controls, then copies the observed SDL and indexed-files request to that build's `request.json`. A stale handoff or a mismatch fails verification. Only a successful run supplies the server input. Scratch files are removed when the command exits.
+
+## Standalone server check
+
+After `blood pkg fetch`, acquire the server's locked packages, then run the integration checks.
+
+```sh
+python3 -B tests/interop.py --fetch
+python3 -B tests/interop.py
+```
+
+The second command includes the Profile tests. It uses separate debug and release workspaces and needs no running endpoint. The server at `b80c201` pins GraphQL at `95299a0`, while the client uses `f5f2c9b`. Both GraphQL packages report version 0.1.0. Keep [the server lockfile](tests/server/package.lock) separate. The fetch step populates `.blood/server/pkgs` for offline use.
+
+Only the observed request and two SDL files pass to the server package. Its resolver records the received arguments. The outer verifier compares those values, the server's query digest and response JSON with the checked-in expectations. It also checks that a missing or altered request cannot reach execution.
+
+## Git consumers
+
+Run all three installations with `python3 -B tests/consumers.py`. The script makes a temporary Git repository from the current workspace sources, including uncommitted changes. It sets `BLOOD_PKG_ALLOW_LOCAL=1` only for the child processes that install and check that trusted local snapshot. Leave this setting out of your shell profile and Git configuration.
+
+Each example starts in its own empty directory outside this workspace with a package named `sample`, an empty `caps` list and a `lib.blood` containing `namespace sample`. For a published revision, set `REPO` to the HTTPS Git URL and `REV` to the full commit hash. Run the first command for the runtime, the second for the DSL, or both for a combined install.
+
+```sh
+blood pkg add "$REPO" --rev="$REV" --name=graphql_client --path=pkg/runtime
+blood pkg add "$REPO" --rev="$REV" --name=graphql_client_dsl --path=pkg/dsl
+```
+
+The runtime locks one dependency. The DSL and combined examples each lock three, with a single copy of the runtime alongside the DSL and GraphQL. First-time installs can download GraphQL. Each consumer runs its package tests in debug and release, resolves the lockfile offline, checks the bytes and repeats both builds. To check a published client, run `python3 -B tests/consumers.py --published "$REPO" "$REV"` from this repository. That mode disables the local Git permission.

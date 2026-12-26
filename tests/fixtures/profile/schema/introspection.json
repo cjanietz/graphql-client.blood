@@ -1,0 +1,121 @@
+{
+  "data": {
+    "__schema": {
+      "queryType": {
+        "name": "Query"
+      },
+      "mutationType": null,
+      "subscriptionType": null,
+      "directives": [],
+      "types": [
+        {
+          "kind": "OBJECT",
+          "name": "Query",
+          "interfaces": [],
+          "fields": [
+            {
+              "name": "user",
+              "type": {
+                "kind": "OBJECT",
+                "name": "User"
+              },
+              "args": [
+                {
+                  "name": "id",
+                  "type": {
+                    "kind": "NON_NULL",
+                    "ofType": {
+                      "kind": "SCALAR",
+                      "name": "ID"
+                    }
+                  },
+                  "defaultValue": null,
+                  "isDeprecated": false
+                }
+              ],
+              "isDeprecated": false
+            }
+          ]
+        },
+        {
+          "kind": "OBJECT",
+          "name": "User",
+          "interfaces": [],
+          "fields": [
+            {
+              "name": "name",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "nickname",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String"
+              },
+              "args": [],
+              "isDeprecated": false
+            },
+            {
+              "name": "posts",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "kind": "LIST",
+                  "ofType": {
+                    "kind": "NON_NULL",
+                    "ofType": {
+                      "kind": "OBJECT",
+                      "name": "Post"
+                    }
+                  }
+                }
+              },
+              "args": [
+                {
+                  "name": "first",
+                  "type": {
+                    "kind": "NON_NULL",
+                    "ofType": {
+                      "kind": "SCALAR",
+                      "name": "Int"
+                    }
+                  },
+                  "defaultValue": null,
+                  "isDeprecated": false
+                }
+              ],
+              "isDeprecated": false
+            }
+          ]
+        },
+        {
+          "kind": "OBJECT",
+          "name": "Post",
+          "interfaces": [],
+          "fields": [
+            {
+              "name": "title",
+              "type": {
+                "kind": "NON_NULL",
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String"
+                }
+              },
+              "args": [],
+              "isDeprecated": false
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

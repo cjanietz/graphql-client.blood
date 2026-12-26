@@ -1,0 +1,12 @@
+namespace graphql_client_codegen
+
+test "workspace codegen can compile local schema sources" {
+    let inputs: Vec<graphql.SourceInput> = [
+        graphql.SourceInput { name: "schema.graphqls", text: "type Query { id: ID! }" }
+    ]
+    let .Ok(sources) = graphql.load_sources(inputs, graphql.Options {}, 1) else {
+        assert false
+        return
+    }
+    assert graphql.schema.compile(move sources, graphql.schema.CompileOptions {}).is_ok()
+}

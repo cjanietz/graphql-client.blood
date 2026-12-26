@@ -1,0 +1,20 @@
+.blood/
+.tools/
+/build/
+/dist/
+*.dSYM/
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+
+# Test scratch files
+/tests/.tmp/
+__pycache__/
+*.pyc
+
+.DS_Store
+.env
+.env.*
+!.env.example

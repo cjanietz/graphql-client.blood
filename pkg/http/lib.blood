@@ -1,0 +1,6 @@
+namespace graphql_client_http
+
+test "workspace HTTP distinguishes GET and POST retry semantics" {
+    assert http.Method.Get.is_idempotent()
+    assert !http.Method.Post.is_idempotent()
+}

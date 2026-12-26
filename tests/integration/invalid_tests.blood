@@ -1,0 +1,80 @@
+namespace profile_checks
+
+test "profile rejects null schema fields" {
+    provide { std.sys.Host } {
+        let input = source("null-fields.json")?
+        let .Err(r) = graphql.introspection.load(input, graphql.introspection.Options { mode: .Strict }) else {
+            std.test.fail_msg("Null fields accepted")
+            return
+        }
+        assert r.issues()[0].code == "INTROSPECTION_SHAPE"
+        assert r.json_path(0) == .Some("/data/__schema/types/0/fields")
+        assert r.excerpt(0) == .Some("null")
+    }
+}
+
+test "profile rejects missing page size" {
+    provide { std.sys.Host } {
+        let .Ok(schema) = load_schema(.Split)? else {
+            std.test.fail_msg("Cannot compile split SDL")
+            return
+        }
+        let root = constructed("label", false)
+        let .Err(r) = prepare(schema.view(), .Detached(root), "Profile", "label") else {
+            std.test.fail_msg("Generated request without first")
+            return
+        }
+        assert r.issues()[0].code == "MISSING_ARGUMENT"
+        assert r.issues()[0].coordinate == .Some("User.posts(first:)")
+        assert r.issues()[0].primary == graphql.Origin.Synthetic
+        assert r.related_excerpt(0, 0) == .Some("first: Int!")
+    }
+}
+
+test "profile rejects invalid sibling operation" {
+    provide { std.sys.Host } {
+        let .Ok(schema) = load_schema(.Split)? else {
+            std.test.fail_msg("Cannot compile split SDL")
+            return
+        }
+        let .Ok(index) = indexed([
+            source("operations/profile.graphql")?,
+            .{ name: "sibling.graphql", text: "query Other { missing }" }
+        ]) else {
+            std.test.fail_msg("Expected indexing to succeed before validation")
+            return
+        }
+        let .Err(r) = prepare(schema.view(), .Indexed(index), "Profile", "label") else {
+            std.test.fail_msg("Generated Profile from an invalid collection")
+            return
+        }
+        assert r.issues()[0].code == "UNKNOWN_FIELD" && r.excerpt(0) == .Some("missing")
+        assert r.issues()[0].primary is .Source { name, .. } && name == "sibling.graphql"
+    }
+}
+
+test "profile reports both duplicate operation sites" {
+    let result = indexed([
+        .{ name: "a.graphql", text: "query Profile { __typename }" },
+        .{ name: "b.graphql", text: "query Profile { __typename }" }
+    ])
+    assert result.is_err()
+    let .Err(r) = result else { return }
+    let issue = r.issues()[0]
+    assert issue.code == "DUPLICATE_OPERATION"
+    assert issue.primary is .Source { name, .. } && name == "b.graphql"
+    assert issue.related[0] is .Source { name, .. } && name == "a.graphql"
+    assert r.excerpt(0) == .Some("Profile") && r.related_excerpt(0, 0) == .Some("Profile")
+}
+
+test "profile rejects cyclic fragments" {
+    let result = indexed([
+        .{ name: "a.graphql", text: "fragment A on User { ...B }" },
+        .{ name: "b.graphql", text: "fragment B on User { ...A }" }
+    ])
+    assert result.is_err()
+    let .Err(r) = result else { return }
+    assert r.issues()[0].code == "FRAGMENT_CYCLE"
+    assert r.issues()[0].primary is .Source { name, .. } && name == "b.graphql"
+    assert r.excerpt(0) == .Some("A") && r.related_excerpt(0, 0) == .Some("B")
+}

@@ -1,0 +1,60 @@
+namespace profile_checks
+
+priv fn source(name: str) -> graphql.SourceInput
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    graphql.SourceInput { name: name.clone(), text: std.sys.Fs.read_text("profile/$name")? }
+}
+
+@derive(Copy)
+enum SchemaSource { Split, Reversed, Snapshot }
+
+priv fn load_schema(input_kind: SchemaSource) -> Result<graphql.schema.Schema, graphql.DocumentReport>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if input_kind is .Snapshot {
+        let input = source("schema/introspection.json")?
+        return graphql.introspection.load(input, graphql.introspection.Options { mode: .Strict })
+    }
+    let inputs: Vec<graphql.SourceInput> = [
+        source("schema/root.graphqls")?, source("schema/posts.graphqls")?
+    ]
+    if input_kind is .Reversed { inputs.reverse() }
+    match move graphql.load_sources(inputs, graphql.Options {}, 5) {
+        .Ok(sources) => graphql.schema.compile(move sources, graphql.schema.CompileOptions {}),
+        .Err(report) => .Err(move report)
+    }
+}
+
+priv fn check_schema(v: graphql.schema.SchemaView) needs { std.test.Asserts } {
+    assert v.types().len() == 3 && v.root("query") is .Some(q) && q.name() == "Query"
+    assert v.field("Query", "user") is .Some(user) && user.type_ref() is .Some(t) && t.text() == "User"
+    assert v.argument("Query", "user", "id") is .Some(id) && id.required() == .Some(true)
+        && id.type_ref() is .Some(t) && t.text() == "ID!"
+    assert v.field("User", "name") is .Some(n) && n.type_ref() is .Some(t) && t.text() == "String!"
+    assert v.field("User", "nickname") is .Some(n) && n.type_ref() is .Some(t) && t.text() == "String"
+    assert v.field("User", "posts") is .Some(p) && p.type_ref() is .Some(t) && t.text() == "[Post!]!"
+    assert v.argument("User", "posts", "first") is .Some(f) && f.required() == .Some(true)
+        && f.type_ref() is .Some(t) && t.text() == "Int!"
+    assert v.field("Post", "title") is .Some(n) && n.type_ref() is .Some(t) && t.text() == "String!"
+}
+
+test "profile split SDL" {
+    provide { std.sys.Host } {
+        let .Ok(schema) = load_schema(.Split)? else {
+            std.test.fail_msg("Cannot compile split SDL")
+            return
+        }
+        check_schema(schema.view())
+        assert schema.view().definition("User") is .Some(user) && user.extension_count() == 1
+    }
+}
+
+test "profile strict snapshot" {
+    provide { std.sys.Host } {
+        let .Ok(schema) = load_schema(.Snapshot)? else {
+            std.test.fail_msg("Cannot import strict snapshot")
+            return
+        }
+        check_schema(schema.view())
+        assert schema.view().import_info() is .Some(info) && info.mode == .Strict && info.notice_count() == 0
+    }
+}
