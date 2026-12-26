@@ -1,0 +1,114 @@
+namespace graphql_client_http
+
+priv struct Root { calls: std.sync.Atomic<u64> }
+@derive(Copy)
+priv struct User {}
+@derive(Copy)
+priv struct Post {}
+
+impl graphql_client.Reader<str> for Post {
+    fn read(reader: Self, data: std.json.Value) -> str fails { graphql_client.DecodeError } {
+        graphql_client.field(data, "title", graphql_client.StringReader {})?
+    }
+}
+
+impl graphql_client.Reader<(Option<str>, Vec<str>)> for User {
+    fn read(reader: Self, data: std.json.Value) -> (Option<str>, Vec<str>) fails { graphql_client.DecodeError } {
+        let label: Option<str> = graphql_client.field(data, "label", graphql_client.nullable(graphql_client.StringReader {}))?
+        let posts: Vec<str> = graphql_client.field(data, "posts", graphql_client.list(Post {}))?
+        (move label, move posts)
+    }
+}
+
+impl graphql_client.Reader<(Option<str>, Vec<str>)> for Root {
+    fn read(reader: Self, data: std.json.Value) -> (Option<str>, Vec<str>) fails { graphql_client.DecodeError } {
+        let _ = reader.calls.fetch_add(1, .Relaxed)
+        graphql_client.field(data, "user", User {})?
+    }
+}
+
+priv fn root_calls(reader: Root) -> u64 { reader.calls.load(.Relaxed) }
+
+priv fn profile() -> graphql_client.Operation<(Option<str>, Vec<str>), Root> fails { graphql_client.Error } {
+    let req = graphql_client.encode_request(.{ name: "Profile",
+        document: "query Profile { user { label: nickname posts { title } } }" })?
+    graphql_client.operation(move req, Root { calls: std.sync.Atomic.new(0u64) })
+}
+
+priv fn payload(title: str) -> str {
+    let data = "\"data\":{\"user\":{\"label\":null,\"posts\":[{\"title\":$title}]}}"
+    let err = "{\"message\":\"secret-message\",\"path\":[\"user\",\"label\"],\"extensions\":{\"v\":1}}"
+    " { $data, \"errors\":[$err],\"extensions\":{\"x\":\"secret-extension\"} }\n"
+}
+
+priv fn raw_pair(text: str) -> (graphql_client.RawReply, graphql_client.RawReply)
+        fails { http.InvalidHeader, graphql_client.TransportError } {
+    let original = graphql_client.RawReply.json(text)
+    original.meta = .{ status: .Some(200), media_type: .Some(MODERN), correlation_id: .Some("secret-id") }
+    let wire = response(200, MODERN, text)?
+    wire.headers.append("X-Request-Id", "secret-id")?
+    (move original, accept(move wire, .RequestId)?)
+}
+
+test "HTTP response preserves partial data alias paths and diagnostics exactly" {
+    let op = profile()?
+    let (a, b) = raw_pair(payload("\"hello\""))?
+    assert a.body == b.body
+    for raw in [move a, move b] {
+        let out = graphql_client.decode_response(op, raw)?
+        assert out.data is .Value(pair) && pair.0.is_none() && pair.1 == ["hello"]
+        assert out.errors[0].path == [.Key("user"), .Key("label")]
+        assert out.errors[0].extensions == .Some(std.json.Value.parse("{\"v\":1}")?)
+        assert out.extensions == .Some(std.json.Value.parse("{\"x\":\"secret-extension\"}")?)
+        assert out.meta.correlation_id == .Some("secret-id")
+    }
+    assert root_calls(op.reader()) == 2
+}
+
+test "HTTP response root null or absent never calls the reader" {
+    let op = profile()?
+    for text in [ERROR_BODY, "{\"data\":null,\"errors\":[{\"message\":\"invalid\"}]}"] {
+        let (a, b) = raw_pair(text)?
+        assert a.body == b.body
+        for raw in [move a, move b] {
+            let out = graphql_client.decode_response(op, raw)?
+            assert out.errors.len() == 1 && out.errors[0].message == "invalid"
+            if text == ERROR_BODY { assert out.data is .Absent } else { assert out.data is .Null }
+        }
+    }
+    assert root_calls(op.reader()) == 0
+}
+
+test "HTTP response preserves invalid bytes and the runtime protocol failure" {
+    let op = profile()?
+    for body in [std.bytes.of_str(""), std.bytes.of_str("{\"data\":"),
+                 std.bytes.of_str("{\"data\":{},\"d\\u0061ta\":null}"), [255u8]] {
+        let wire = response(200, MODERN, "")?
+        wire.body = body.clone()
+        let raw = accept(move wire, .RequestId)?
+        assert raw.body == body
+        let first = try graphql_client.decode_response(op, .{ body: body.clone() })
+        let second = try graphql_client.decode_response(op, raw)
+        assert first is .Err(.Protocol { reason, at, path }) &&
+               second is .Err(.Protocol { reason: other, at: offset, path: keys }) &&
+               reason == other && at == offset && path == keys
+    }
+    assert root_calls(op.reader()) == 0
+}
+
+test "HTTP response preserves model failure metadata and selected list path" {
+    let op = profile()?
+    let (a, b) = raw_pair(payload("1"))?
+    assert a.body == b.body
+    for raw in [move a, move b] {
+        let out = try graphql_client.decode_response(op, raw)
+        let .Err(.Model(f)) = out else { assert false; return }
+        assert f.detail.path == [.Key("user"), .Key("posts"), .Index(0), .Key("title")]
+        assert f.detail.expected == "String!" && f.detail.actual == .Some(.Number)
+        assert f.errors[0].message == "secret-message" && f.errors[0].path == [.Key("user"), .Key("label")]
+        assert f.extensions == .Some(std.json.Value.parse("{\"x\":\"secret-extension\"}")?)
+        assert f.meta.status == .Some(200) && f.meta.media_type == .Some(MODERN)
+        assert f.meta.correlation_id == .Some("secret-id")
+    }
+    assert root_calls(op.reader()) == 2
+}

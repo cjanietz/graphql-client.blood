@@ -43,6 +43,29 @@ layer Memory(with_meta: bool): graphql_client.Transport {
     }
 }
 
+// A transport can fail before it receives a status.
+fn received_status(error: graphql_client.TransportError) -> Option<u16> {
+    match error {
+        .Rejected { status, .. } => status,
+        .Cancelled => .None,
+        .Timeout => .None,
+        .Unavailable => .None,
+        .Exhausted => .None,
+        .ReplyTooLarge => .None
+    }
+}
+
+test "runtime example match transport failures without retaining provider text" {
+    let remote = graphql_client.TransportError.Rejected { reason: .Status, status: .Some(401) }
+    let copy = remote
+    assert copy == remote && received_status(remote) == .Some(401)
+    let local = graphql_client.TransportError.Rejected { reason: .Configuration }
+    assert received_status(local).is_none() && remote != local
+    assert received_status(.ReplyTooLarge).is_none()
+    let text = std.text.show(graphql_client.Error.Transport(copy))
+    assert text.contains("Rejected") && text.contains("Status") && text.contains("401")
+}
+
 test "runtime example use a custom adapter with or without metadata" {
     let op = greeting()?
     let direct = graphql_client.decode_response(op, graphql_client.RawReply.json("{\"data\":{\"greeting\":\"Hello Ada\"}}"))?

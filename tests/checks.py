@@ -12,6 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 GRAPHQL = "f5f2c9b95fd5315c3f3ade92e078b600c3786c38"
 GRAPHQL_HASH = "blake3:f595100009a08b7903a093cd1a425aa065728d92e88451640a7cbb1dafca27af"
 SERVER_GRAPHQL = "95299a033f2f51950d8b1d82413a66bfbc24420e"
+BLOOD_REV = "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
+HTTP_HASHES = {
+    "http": "blake3:2bba78ea0e5668219b7c3b3cf3ec53b2b4b722baf3abffbf81cb9bfa3f2c4ba2",
+    "schedule": "blake3:55e17b3475c7b70dd1545d79f9794cc14362ebdd2c1f3b3d2cac5577b8d0fa9a",
+    "tls": "blake3:2197276542d1a673e59b91ff6c6868edadd8310c4cd2d654ce5e3e87b24f7def",
+    "tls.io": "blake3:388f5e9fff997bec8a75a5bb8b56e900a03917fae84067d6526769357aa29368",
+}
 
 
 class CheckError(RuntimeError):
@@ -21,6 +28,13 @@ class CheckError(RuntimeError):
 def require(condition, message):
     if not condition:
         raise CheckError(message)
+
+
+def check_http_dep(package, label):
+    name = package["name"]
+    require(name in HTTP_HASHES and package["rev"] == BLOOD_REV and
+            package["path"] == "pkg/" + name.replace(".", "/") and package["hash"] == HTTP_HASHES[name],
+            f"{label}: wrong HTTP dependency {name}")
 
 
 @contextmanager

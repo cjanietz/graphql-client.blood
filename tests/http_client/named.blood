@@ -1,0 +1,8 @@
+namespace sample
+
+priv fn observed(data: shop.ProfileData) -> str {
+    let .Some(user) = data.user else { return "null" }
+    let titles: Vec<str> = []
+    for post in user.posts { titles.push(post.title.clone()) }
+    observed_user(user.name, user.label, titles)
+}

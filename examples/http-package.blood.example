@@ -1,0 +1,21 @@
+Package {
+    name: "sample"
+    deps: [
+        Dep {
+            name: "graphql_client"
+            source: .Git { url: "CLIENT_URL", rev: "CLIENT_REV", path: "pkg/runtime" }
+            caps: []
+        }
+        Dep {
+            name: "graphql_client_http"
+            source: .Git { url: "CLIENT_URL", rev: "CLIENT_REV", path: "pkg/http" }
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

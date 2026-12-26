@@ -76,11 +76,19 @@ test "runtime malformed replies match standalone failure without another send" {
 }
 
 test "runtime interrupted mutation has one send no retry and no reads" {
-    for reason in [TransportError.Timeout, TransportError.Cancelled, TransportError.Unavailable] {
+    let failures: Vec<TransportError> = [
+        .Timeout, .Cancelled, .Unavailable, .Exhausted, .ReplyTooLarge,
+        .Rejected { reason: .Method }, .Rejected { reason: .Status, status: .Some(401) }
+    ]
+    for reason in failures {
         let op = counted(modification())?
         provide { Recording([.Err(reason), .Ok(RawReply.json("{\"data\":{}}"))]) } {
             let result = try execute(op)
-            assert result is .Err(.Transport(got)) && got == reason
+            if reason == .ReplyTooLarge {
+                assert result is .Err(.Limit(.ReplyBytes))
+            } else {
+                assert result is .Err(.Transport(got)) && got == reason
+            }
             assert call_count(op.reader()) == 0 && RecordingLog.request_count() == 1
             assert RecordingLog.requests()[0].kind() == .Mutation
         }

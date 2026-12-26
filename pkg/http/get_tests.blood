@@ -1,0 +1,72 @@
+namespace graphql_client_http
+
+priv fn get_options() -> Options { .{ method: .Get, ..endpoint() } }
+
+test "HTTP GET requires a query and permission for supplied values" {
+    let empty = graphql_client.encode_request(lookup())?
+    let wire = prepare(empty, get_options())?
+    assert wire.method == .Get && wire.body is .Empty
+    assert wire.url.ends_with("&operationName=Lookup&variables=%7B%7D")
+    assert wire.headers.get("Apollo-Require-Preflight") == .Some("1")
+    assert !wire.headers.contains("Content-Type") && wire.headers.len() == 2
+    let vars = graphql_client.encode_request(.{ variables: binding(), ..lookup() })?
+    let ext = graphql_client.encode_request(.{ extensions: .Some(std.json.object().finish()), ..lookup() })?
+    let mutation = graphql_client.encode_request(save())?
+    denied(vars, get_options(), .Bindings)
+    denied(ext, get_options(), .Bindings)
+    let allowed = Options { allow_get_bindings: true, ..get_options() }
+    denied(mutation, allowed, .Method)
+    assert prepare(vars, allowed)?.method == .Get
+    assert prepare(ext, allowed)?.url.ends_with("&extensions=%7B%7D")
+}
+
+test "HTTP GET performs one form encoding and preserves the original operation and parameters" {
+    let ext = std.json.Value.parse("{\"trace\":{\"values\":[\" +%&=雪\",null,42]}}")?
+    let req = graphql_client.encode_request(.{ extensions: .Some(move ext), variables: binding(),
+        document: "query Lookup { user { name } } # +%&=雪", ..lookup() })?
+    let options = Options {
+        endpoint: "https://example.test/g?tenant=a%2Bb+z&empty=", method: .Get, allow_get_bindings: true,
+        preflight: .{ name: "X-Run", value: "yes" }
+    }
+    let wire = prepare(req, options)?
+    assert wire.method == .Get && wire.body is .Empty
+    assert wire.headers.get("X-Run") == .Some("yes") && !wire.headers.contains("Apollo-Require-Preflight")
+    assert wire.headers.get_all("accept") == ["application/graphql-response+json, application/json;q=0.9"]
+    assert wire.url.starts_with("https://example.test/g?tenant=a%2Bb+z&empty=&query=")
+    assert wire.url.contains("+%2B%25%26%3D%E9%9B%AA")
+    let params = wire.url.split_once("?")?.after
+    assert params.split("&").len() == 6 && std.url.query_param(params, "tenant")? == "a+b z"
+    assert std.url.query_param(params, "query")? == req.document()
+    assert std.url.query_param(params, "operationName")? == req.name()
+    assert std.json.Value.parse(std.url.query_param(params, "variables")?)? == req.variables()
+    let .Some(supplied) = req.extensions() else { assert false; return }
+    assert std.json.Value.parse(std.url.query_param(params, "extensions")?)? == supplied
+}
+
+test "HTTP GET and POST refuse conflicting GraphQL parameter names before dispatch" {
+    let req = graphql_client.encode_request(lookup())?
+    for method in [Method.Post, Method.Get] {
+        for name in ["query", "operationName", "variables", "extensions", "%71uery", "operati%6fnName",
+                     "variabl%65s", "exten%73ions"] {
+            denied(req, .{ method, endpoint: "https://example.test/g?ok=yes&$name=x" }, .Configuration)
+            denied(req, .{ method, endpoint: "https://example.test/g?$name" }, .Configuration)
+        }
+        let good = prepare(req, .{ method, endpoint: "https://example.test/g?arg=query&%2571uery=x" })?
+        assert good.url.contains("?arg=query&%2571uery=x")
+    }
+}
+
+test "HTTP GET counts the complete encoded URL including separators and the last escaped byte" {
+    let req = graphql_client.encode_request(.{ variables: binding(), ..lookup() })?
+    for url in ["https://h", "https://h?", "https://h?c=1", "https://h?c=1&"] {
+        let options = Options { endpoint: url.clone(), method: .Get, allow_get_bindings: true }
+        let original = prepare(req, options)?
+        assert original.url.contains("https://h?query=") || original.url.contains("https://h?c=1&query=")
+        let n = original.url.len()
+        let exact = prepare(req, .{ max_url_bytes: n, ..options.clone() })?
+        assert exact == original
+        for limit in [0u64, url.len(), n - 1] {
+            denied(req, .{ max_url_bytes: limit, ..options.clone() }, .UrlLimit)
+        }
+    }
+}

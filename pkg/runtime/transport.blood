@@ -18,6 +18,7 @@ pub fn execute<T, R: Reader<T>>(op: Operation<T, R>) -> Response<T> needs { Tran
     if op.request.kind == .Subscription { fail .UnsupportedOperation }
     let outcome = try Transport.send(op.request)
     match move outcome {
+        .Err(.ReplyTooLarge) => fail Error.Limit(.ReplyBytes),
         .Err(reason) => fail Error.Transport(reason),
         .Ok(reply) => decode_response(op, reply)?
     }

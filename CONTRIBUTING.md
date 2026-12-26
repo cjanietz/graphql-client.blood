@@ -8,9 +8,9 @@ Use Blood **0.0.20**, Clang 16 or newer, Git, Python 3.9 or newer and a POSIX sh
 sh tests/verify.sh
 ```
 
-This is the CI entry point. On a clean checkout it fetches the locked client and server packages into separate caches. It checks dependency resolution, compilation and lint, exercises the runtime, all four original Profile paths and both typed consumers, runs the isolated server and checks three fresh Git installations. Every execution suite runs in debug and release. A failed stage or an empty required selection stops the run. The temporary builds and observed requests are removed on exit.
+This is the CI entry point. On a clean checkout it fetches the locked client and server packages into separate caches. It checks dependency resolution, compilation and lint, exercises the runtime, all four original Profile paths and both typed consumers, runs the direct and HTTP server checks and checks four fresh Git installations. Every execution suite runs in debug and release. A failed stage or an empty required selection stops the run. The temporary builds and observed requests are removed on exit.
 
-The first dependency fetch and new Git consumers can require network access. To prepare the two caches separately, use the workspace and server fetch commands below. If a download was interrupted, repeat the corresponding fetch.
+The first dependency fetch and new Git consumers can require network access. To prepare the caches separately, use the workspace, direct server and HTTP server fetch commands below. If a download was interrupted, repeat the corresponding fetch.
 
 ## Workspace
 
@@ -74,6 +74,62 @@ It checks debug and release suite counts,
 forces empty selections and verifies the suite name and mode on failure.
 Keep `graphql_client_codegen` grant-free. Only `blood_gql` receives the three
 command grants, `Env`, `Fs` and `Stdio`. Neither needs FFI.
+
+## Offline HTTP adapter
+
+After `blood pkg fetch`, run the [adapter checks](tests/http_checks.py) from a populated cache.
+
+```sh
+blood check
+python3 -B tests/http_checks.py
+```
+
+This runs the request, GET, response and adapter suites plus two generated
+Profile callers in debug and release. It needs no server or listening socket.
+The [test-only host](tests/http_client/offline_tests.blood) runs each operation
+with recording and HTTP stubs and exports the actual sent request and decoded
+fields. Each build checks both against the independent Profile expectations,
+including changed variables, a nested extension and a missing alias. An empty
+test selection fails even if the other consumer passed. The original
+runtime-only and projection applications keep their grant-free manifests.
+
+## HTTP loopback
+
+After fetching the client packages, prepare the independent HTTP server fixture once.
+
+```sh
+python3 -B tests/http_server.py --fetch
+python3 -B tests/http_loopback.py
+```
+
+Repeat the second command offline. No sibling repository or running service
+is needed. The [staging helper](tests/http_server.py) uses the same full Git
+commit as the [direct server fixture](tests/interop.py). The nested HTTP
+adapter and the root server must be sibling workspace members on Blood
+0.0.20. Acquisition extracts only the [listed sources](tests/http_server/sources.sha256)
+from that commit into `.blood/http-server/`. Every staging pass checks those
+hashes and the revision before installing the [dedicated lock](tests/http_server/package.lock)
+with the server's own GraphQL pin. The acquisition check damages disposable
+copies to verify rejection. For an intentional upgrade, update both server
+pins, review the allowlist and hashes from the new commit and verify both locks.
+
+Only the fixture server and test callers opt into the HTTP package's Clock,
+Fs, Net, Process, Random and Scheduler dependencies and its schedule and TLS
+grants. Test file access records the independent observations. Only the live
+client executable enables cleartext and private addresses for the hard-coded
+loopback host. A default provider must refuse it. A numeric port comes from
+the listener's readiness file. The server runs with just the split SDL in
+its working directory.
+
+The [loopback checks](tests/http_loopback.py) require fresh recording, stub
+and live evidence for each generated caller in both builds. They delete,
+alter and replay disposable observations, then force startup, timeout and
+assertion failures to check cleanup. The [fault peers](tests/http_peers.py)
+test malformed JSON, framing, chunked overflow, cross-origin redirects, a
+dropped GET, receipt-triggered cancellation, a slow body and two interrupted
+writes. The write count is flushed to disk before the reply is dropped or
+withheld. The harness enforces a ten-second client deadline and removes
+the scratch directories, listeners and processes on exit.
 
 ## Runtime and typed consumers
 
@@ -142,9 +198,9 @@ Only the observed request and two SDL files pass to the server package. Its reso
 
 ## Git consumers
 
-Run all three installations with `python3 -B tests/consumers.py`. The script makes a temporary Git repository from the current workspace sources, including uncommitted changes. It sets `BLOOD_PKG_ALLOW_LOCAL=1` only for the child processes that install and check that trusted local snapshot. Leave this setting out of your shell profile and Git configuration.
+Run all four installations with `python3 -B tests/consumers.py`. The script makes a temporary Git repository from the current workspace sources, including uncommitted changes. It sets `BLOOD_PKG_ALLOW_LOCAL=1` only for the child processes that install and check that trusted local snapshot. Leave this setting out of your shell profile and Git configuration.
 
-Each example starts in its own empty directory outside this workspace with a package named `sample`, an empty `caps` list and a `lib.blood` containing `namespace sample`. For a published revision, set `REPO` to the HTTPS Git URL and `REV` to the full commit hash. Run the first command for the runtime, the second for the DSL, or both for a combined install.
+The three grant-free examples each start in an empty directory outside this workspace with a package named `sample`, an empty `caps` list and a `lib.blood` containing `namespace sample`. For a published revision, set `REPO` to the HTTPS Git URL and `REV` to the full commit hash. Run the first command for the runtime, the second for the DSL, or both for a combined install.
 
 ```sh
 blood pkg add "$REPO" --rev="$REV" --name=graphql_client --path=pkg/runtime
@@ -162,3 +218,15 @@ GraphQL. Each consumer runs its package tests in debug and release, resolves
 the lockfile offline, checks the bytes and repeats both builds. To check a
 published client, run `python3 -B tests/consumers.py --published "$REPO" "$REV"`
 from this repository. That mode disables the local Git permission.
+
+The [HTTP application](examples/http.blood.example) uses its own
+[manifest](examples/http-package.blood.example). The local check runs after
+the workspace fetch and the first three installs have populated the Git
+mirrors. It creates its first lock with `--offline` to avoid refreshing
+Blood's release tag over the network. The runtime and adapter
+must come from the same commit. The other four packages are Blood's `http`,
+`schedule`, `tls` and `tls.io`. Only `graphql_client_http` and `http` receive
+the full HTTP capability list. The application grants `schedule` Clock,
+`tls` Fs and `tls.io` Fs and Net through `http`. The install check compares
+source URLs, paths, revisions, hashes and grants, runs the stub in both
+builds, requires a byte-identical offline lock and repeats the tests.

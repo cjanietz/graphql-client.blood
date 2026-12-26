@@ -1,6 +1,7 @@
 """Install the current client sources like a downstream application would."""
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -8,13 +9,25 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from checks import (GRAPHQL, GRAPHQL_HASH, ROOT, blood_json, offline_lock,
-                    rejected, require, run, test_members, test_suite)
+from checks import (GRAPHQL, GRAPHQL_HASH, HTTP_HASHES, ROOT, blood_json,
+                    check_http_dep, offline_lock, rejected, require, required_suite,
+                    run, test_members, test_suite)
 from workspace import MEMBERS, WORKSPACE_FILES, copy_workspace
 
 RUNTIME = "graphql_client"
 DSL = "graphql_client_dsl"
+HTTP = "graphql_client_http"
 CONSUMERS = {"runtime": [RUNTIME], "dsl": [DSL], "combined": [RUNTIME, DSL]}
+HTTP_CAPS = ["Clock", "Fs", "Net", "Process", "Random", "Scheduler"]
+HTTP_GRAPH = {
+    "sample": ([RUNTIME, HTTP, "http"], []),
+    RUNTIME: ([], []),
+    HTTP: ([RUNTIME, "http"], HTTP_CAPS),
+    "http": (["schedule", "tls", "tls.io"], HTTP_CAPS),
+    "schedule": ([], ["Clock"]),
+    "tls": ([], ["Fs"]),
+    "tls.io": (["tls"], ["Fs", "Net"]),
+}
 
 
 def snapshot(dest):
@@ -155,6 +168,99 @@ def verify_consumer(dest, label, url, revision, env, generated=None):
     test_installation(dest, label, env, offline=True)
 
 
+def check_http_grants(manifest):
+    # pkg info reports the effective caps, so it cannot detect unused extra
+    # authority on a Grant. Compare the three declarations in the example too.
+    compact = "".join(manifest.split())
+    approved = []
+    for package in HTTP_GRAPH["http"][0]:
+        caps = ",".join("." + cap for cap in HTTP_GRAPH[package][1])
+        approved.append(f'Grant{{via:["http","{package}"],caps:[{caps}]}}')
+    grants = re.findall(r"Grant\{[^{}]*\}", compact)
+    require(len(grants) == compact.count("Grant{") and sorted(grants) == sorted(approved),
+            "HTTP Git: unexpected transitive grants")
+
+
+def check_http_graph(deps, info, url, revision):
+    seen = set()
+    for package in deps:
+        name = package["name"]
+        require(name in HTTP_GRAPH and name != "sample", f"HTTP Git: unexpected package {name}")
+        require(name not in seen, f"HTTP Git: duplicate package {name}")
+        seen.add(name)
+        require(not package["allow_ffi"] and not package["c_sources"] and not package["libs"],
+                f"HTTP Git: native access for {name}")
+        if name in HTTP_HASHES:
+            check_http_dep(package, "HTTP Git")
+            origin = "https://github.com/anomalyco/blood.git"
+        else:
+            require(package["path"] == MEMBERS[name][0] and package["rev"] == revision,
+                    f"HTTP Git: wrong path or revision for {name}")
+            origin = url
+        source = info[name]["source"]
+        require(source["kind"] == "git" and source["url"] == origin and
+                source["commit"] == package["rev"] and source["path"] == package["path"] and
+                source["hash"] == package["hash"] and re.fullmatch("blake3:[0-9a-f]{64}", package["hash"]),
+                f"HTTP Git: wrong source or hash for {name}")
+    require(seen == set(HTTP_GRAPH) - {"sample"}, "HTTP Git: incomplete package graph")
+    for name, (edges, caps) in HTTP_GRAPH.items():
+        require(sorted(info[name]["deps"]) == edges and not info[name]["allow_ffi"] and
+                sorted(info[name]["caps"]) == caps, f"HTTP Git: wrong dependencies or grants for {name}")
+
+
+def verify_http_consumer(dest, url, revision, env):
+    """Resolve the same manifest and run the same example shipped to users."""
+    dest.mkdir()
+    template = (ROOT / "examples/http-package.blood.example").read_text()
+    check_http_grants(template)
+    with rejected("HTTP Git: unexpected transitive grants"):
+        check_http_grants(template.replace("[.Clock]", "[.Clock, .Env]"))
+    manifest = template.replace('"CLIENT_URL"', json.dumps(url)).replace("CLIENT_REV", revision)
+    (dest / "package.blood").write_text(manifest)
+    shutil.copyfile(ROOT / "examples/http.blood.example", dest / "http_tests.blood")
+    # A fresh lock otherwise refreshes Blood's release tag over HTTPS. The
+    # workspace fetch and earlier Git installs have primed both mirrors.
+    local = url.startswith("file:")
+    flags = ("--offline",) if local else ()
+    deps = blood_json(dest, "pkg", "lock", *flags, env=env)["deps"]
+    info = {name: blood_json(dest, "pkg", "info", name, env=env) for name in HTTP_GRAPH}
+    check_http_graph(deps, info, url, revision)
+    if local:
+        for name in (RUNTIME, HTTP):
+            cache = dest / info[name]["cache_path"]
+            directory = MEMBERS[name][0]
+            expected = {Path(p).name: (ROOT / p).read_bytes() for p in WORKSPACE_FILES
+                        if p.startswith(directory + "/")}
+            require({p.name: p.read_bytes() for p in cache.iterdir()} == expected,
+                    f"HTTP Git: installed {name} differs from snapshot")
+    with rejected("HTTP Git: unexpected package extra"):
+        check_http_graph([*deps, dict(deps[0], name="extra")], info, url, revision)
+    with rejected("HTTP Git: duplicate package"):
+        check_http_graph([*deps, deps[0]], info, url, revision)
+    for name, field, value, message in (
+            (RUNTIME, "rev", "0" * 40, "wrong path or revision"),
+            (HTTP, "path", "pkg/dsl", "wrong path or revision"),
+            (HTTP, "hash", "blake3:" + "0" * 64, "wrong source or hash"),
+            ("tls", "hash", "blake3:" + "0" * 64, "wrong HTTP dependency")):
+        changed = [{**d, field: value} if d["name"] == name else d for d in deps]
+        with rejected(f"HTTP Git: {message}"):
+            check_http_graph(changed, info, url, revision)
+    for name in ("sample", RUNTIME, HTTP, "tls.io"):
+        changed = dict(info[name], caps=[*info[name]["caps"], "Env"])
+        with rejected(f"HTTP Git: wrong dependencies or grants for {name}"):
+            check_http_graph(deps, {**info, name: changed}, url, revision)
+    print("HTTP Git: six dependencies, pinned sources and scoped grants", flush=True)
+    original = (dest / "package.lock").read_bytes()
+    run(dest, "blood", "check", env=env)
+    for label in ("HTTP Git", "HTTP Git offline"):
+        if label.endswith("offline"):
+            check_http_graph(offline_lock(dest, env), info, url, revision)
+        test_members(dest, label, {RUNTIME, HTTP}, env)
+        for mode in ("debug", "release"):
+            required_suite(dest, label + " example", mode, "sample.HTTP example ", 2, env)
+        require((dest / "package.lock").read_bytes() == original, f"{label}: lockfile changed")
+
+
 def verify_consumers(work, source=None, generated=None):
     if generated is None:
         from example_generation import generate_examples
@@ -168,6 +274,7 @@ def verify_consumers(work, source=None, generated=None):
     url, revision = source
     for label in CONSUMERS:
         verify_consumer(work / label, label, url, revision, env, generated)
+    verify_http_consumer(work / "http", url, revision, env)
 
 
 if __name__ == "__main__":

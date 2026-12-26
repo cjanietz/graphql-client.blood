@@ -1,0 +1,138 @@
+namespace graphql_client_http
+
+priv const SUCCESS: str = "{\"data\":{\"ok\":true}}";
+
+priv fn stub(move reply: http.ClientResponse) -> http.ClientStubConfig {
+    .{ chunk_size: 1, default_reply: .Some(.Ok {
+        status: reply.status, headers: move reply.headers, body: move reply.body
+    }) }
+}
+
+priv fn one_request() -> http.ClientRequest needs { http.ClientStubCtrl, std.test.Asserts } {
+    assert http.ClientStubCtrl.request_count() == 1 && http.ClientStubCtrl.open_body_count() == 0
+    let requests = http.ClientStubCtrl.requests()
+    requests[0].clone()
+}
+
+priv fn scoped(move source: graphql_client.RequestParts) -> graphql_client.Response<u64>
+        needs { std.test.Asserts } fails { graphql_client.Error, http.InvalidHeader } {
+    let op = counted(move source)?
+    let reply = response(200, MODERN, SUCCESS)?
+    reply.headers.append("X-Request-Id", "a")?
+    provide { http.Client.Stub(stub(move reply)), Adapter(endpoint()) } {
+        let out = graphql_client.execute(op)?
+        let req = one_request()
+        assert req.method == .Post && req.url == endpoint().endpoint
+        assert req.body is .Json { data } && data == op.request().body()
+        assert calls(op.reader()) == 1
+        out
+    }
+}
+
+test "HTTP adapter sends a query and mutation with results owned outside the scope" {
+    for source in [lookup(), save()] {
+        let out = scoped(source.clone())?
+        assert out.data is .Value(1) && out.errors.len() == 0 && out.meta.correlation_id == .Some("a")
+    }
+}
+
+test "HTTP adapter local refusals do not dispatch or read" {
+    let op = counted(.{ variables: binding(), ..lookup() })?
+    let mutation = counted(save())?
+    let sub = counted(.{ kind: .Subscription, ..lookup() })?
+    provide { http.Client.Stub(.{}) } {
+        provide { Adapter(endpoint()) } {
+            let direct = try graphql_client.Transport.send(sub.request())
+            assert direct is .Err(.Rejected { reason: .Method, status: .None })
+        }
+        provide { Adapter(get_options()) } {
+            let denied = try graphql_client.execute(op)
+            let wrong = try graphql_client.execute(mutation)
+            let unsupported = try graphql_client.execute(sub)
+            assert denied is .Err(.Transport(.Rejected { reason: .Bindings, status: .None }))
+            assert wrong is .Err(.Transport(.Rejected { reason: .Method, status: .None }))
+            assert unsupported is .Err(.UnsupportedOperation)
+        }
+        provide { Adapter(.{ allow_get_bindings: true, max_url_bytes: 0, ..get_options() }) } {
+            let limited = try graphql_client.execute(op)
+            assert limited is .Err(.Transport(.Rejected { reason: .UrlLimit, status: .None }))
+        }
+        for options in [Options { endpoint: "invalid" }, Options { endpoint: "http://h?%71uery=x" },
+                        Options { headers: [.{ name: "host", value: "invalid" }], ..endpoint() }] {
+            provide { Adapter(options.clone()) } {
+                let local = try graphql_client.execute(op)
+                assert local is .Err(.Transport(.Rejected { reason: .Configuration, status: .None }))
+            }
+        }
+        assert http.ClientStubCtrl.request_count() == 0 && http.ClientStubCtrl.open_body_count() == 0
+    }
+    assert calls(op.reader()) + calls(mutation.reader()) + calls(sub.reader()) == 0
+}
+
+test "HTTP adapter enforces the smaller inclusive byte limit before status or decoding" {
+    let n = SUCCESS.len()
+    let cases: Vec<(u64, Option<u64>, u64)> = [
+        (n, .None, n), (n - 1, .None, n - 1), (0, .None, 0), (n, .Some(0), 0),
+        (n, .Some(n - 1), n - 1), (n - 1, .Some(n + 1), n - 1), (n, .Some(n + 1), n)
+    ]
+    for (limit, cap, expected) in cases {
+        let op = counted(.{ limits: .{ reply_bytes: limit }, ..lookup() })?
+        let options = Options { max_response_bytes: cap, ..endpoint() }
+        provide { http.Client.Stub(stub(response(200, MODERN, SUCCESS)?)), Adapter(move options) } {
+            let result = try graphql_client.execute(op)
+            if expected == n {
+                assert result is .Ok(out) && out.data is .Value(1) && calls(op.reader()) == 1
+            } else {
+                assert result is .Err(.Limit(.ReplyBytes)) && calls(op.reader()) == 0
+            }
+            assert one_request().max_response_bytes == expected
+        }
+    }
+    let op = counted(.{ limits: .{ reply_bytes: 1 }, ..lookup() })?
+    provide { http.Client.Stub(stub(response(502, "text/html", ERROR_BODY)?)), Adapter(endpoint()) } {
+        let result = try graphql_client.execute(op)
+        assert result is .Err(.Limit(.ReplyBytes)) && calls(op.reader()) == 0
+        let _ = one_request()
+    }
+}
+
+test "HTTP adapter preserves depth value and error limits after acquisition" {
+    let body = "{\"data\":{},\"extensions\":{\"x\":[{}]},\"errors\":[{\"message\":\"a\"}]}"
+    let cases: Vec<(graphql_client.Limits, graphql_client.Limit)> = [
+        (.{ depth: 3 }, .Depth), (.{ reply_values: 2 }, .ReplyValues), (.{ errors: 0 }, .Errors)
+    ]
+    for (limits, expected) in cases {
+        let op = counted(.{ limits, ..lookup() })?
+        provide { http.Client.Stub(stub(response(200, MODERN, body)?)), Adapter(endpoint()) } {
+            let result = try graphql_client.execute(op)
+            assert result is .Err(.Limit(which)) && which == expected && calls(op.reader()) == 0
+            let _ = one_request()
+        }
+    }
+}
+
+test "HTTP adapter passes phase timeouts and maps all four expiries to one timeout" {
+    let timeout = http.ClientTimeout { connect_ms: 9, headers_ms: 8, idle_ms: 0, total_ms: 12 }
+    let op = counted(save())?
+    for phase in [http.TimeoutPhase.Connect, http.TimeoutPhase.Header, http.TimeoutPhase.Idle, http.TimeoutPhase.Total] {
+        let config = http.ClientStubConfig { default_reply: .Some(.Err { kind: .Timeout { phase } }) }
+        provide { http.Client.Stub(move config), Adapter(.{ timeout, ..endpoint() }) } {
+            let result = try graphql_client.execute(op)
+            assert result is .Err(.Transport(.Timeout)) && calls(op.reader()) == 0
+            assert one_request().timeout == timeout
+        }
+    }
+}
+
+test "HTTP adapter checks ambient cancellation before preparing or sending" {
+    let op = counted(lookup())?
+    provide { std.tasks.Tasks.Deterministic, http.Client.Stub(.{}), Adapter(endpoint()) } {
+        let stopped = scope {
+            let token = std.tasks.scope_token()
+            token.cancel()
+            let result = try graphql_client.execute(op)
+            result is .Err(.Transport(.Cancelled))
+        }
+        assert stopped && calls(op.reader()) == 0 && http.ClientStubCtrl.request_count() == 0
+    }
+}

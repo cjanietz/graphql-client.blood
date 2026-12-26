@@ -1,0 +1,103 @@
+namespace graphql_client_http
+
+priv fn endpoint() -> Options { .{ endpoint: "https://example.test/graphql" } }
+
+priv fn lookup() -> graphql_client.RequestParts {
+    .{ name: "Lookup", document: "query Lookup { user { name } }" }
+}
+
+priv fn save() -> graphql_client.RequestParts {
+    .{ name: "Save", kind: .Mutation, document: "mutation Save { first second }" }
+}
+
+priv fn binding() -> std.json.Value {
+    let vars = std.json.object()
+    graphql_client.put_member(mut vars, "id", .Str { value: "雪\"\\ +%&=" })
+    graphql_client.put_member(mut vars, "first", std.json.Value.from_i64(5))
+    vars.finish()
+}
+
+priv fn denied(req: graphql_client.Request, options: Options, reason: graphql_client.RejectionReason)
+        needs { std.test.Asserts } {
+    let outcome = try prepare(req, options)
+    assert outcome is .Err(err) && err == graphql_client.TransportError.Rejected { reason }
+    if outcome is .Err(err) { assert !std.text.show(err).contains("secret-value") }
+}
+
+test "HTTP request defaults and scope isolation" {
+    let req = graphql_client.encode_request(lookup())?
+    let defaults = endpoint()
+    assert defaults.method == .Post && !defaults.allow_get_bindings && defaults.max_url_bytes == 8192
+    assert defaults.id_header == .RequestId && defaults.max_response_bytes.is_none()
+    assert defaults.headers.len() == 0 && defaults.timeout == http.ClientTimeout.default()
+    let a = prepare(req, .{ endpoint: "https://example.test/other", headers: [.{ name: "X-Id", value: "a" }] })?
+    let b = prepare(req, defaults)?
+    assert a.url == "https://example.test/other" && a.headers.get("x-id") == .Some("a")
+    assert b.url == defaults.endpoint && !b.headers.contains("X-Id")
+    assert !req.body().contains("example.test")
+}
+
+test "HTTP request malformed endpoint and unbounded total are configuration errors" {
+    let req = graphql_client.encode_request(lookup())?
+    for url in ["", "/graphql", "ftp://host/query", "http://", "https://host:0", "http://@host",
+                "https://user:secret-value@host", "http://host/q#", "https://h#fragment",
+                "http://h/%", "http://h/%A", "http://h/?ok=%x0", "http://h/here now"] {
+        denied(req, .{ endpoint: url.clone() }, .Configuration)
+    }
+    denied(req, .{ timeout: .{ total_ms: 0 }, ..endpoint() }, .Configuration)
+}
+
+test "HTTP request POST owns the exact checked query or mutation bytes" {
+    let ext = std.json.Value.parse("{\"trace\":{\"values\":[true,null,\"☀\"]}}")?
+    let query = graphql_client.encode_request(.{ name: "Profile", variables: binding(), extensions: .Some(move ext),
+        document: "query Profile($$id: ID!, $$first: Int!) { user(id: $$id) { name label: nickname posts(first: $$first) { title } } }" })?
+    assert query.document().len() == 111
+    let vars = std.json.object()
+    let missing: graphql_client.Input<str> = .Omit
+    let explicit: graphql_client.Input<str> = .Null
+    graphql_client.put_input(mut vars, "omit", missing) { v => std.json.Value.Str { value: v.clone() } }
+    graphql_client.put_input(mut vars, "nil", explicit) { v => std.json.Value.Str { value: v.clone() } }
+    let mutation = graphql_client.encode_request(.{ variables: vars.finish(), ..save() })?
+    for req in [move query, move mutation] {
+        let wire = prepare(req, endpoint())?
+        assert wire.method == .Post && wire.headers.len() == 2
+        assert wire.headers.get("Content-Type") == .Some("application/json")
+        assert wire.headers.get_all("Accept") == ["application/graphql-response+json, application/json;q=0.9"]
+        let .Json { data } = wire.body else { assert false; return }
+        assert std.bytes.of_str(data) == std.bytes.of_str(req.body())
+        let body = std.json.Value.parse(data)?
+        assert body.get("query")?.as_str_view() == .Some(req.document())
+        if req.kind() == .Mutation {
+            assert body.get("variables")? == std.json.Value.parse("{\"nil\":null}")?
+            assert body.get_view("extensions").is_none() && data.contains("first second")
+        } else {
+            assert body.get("variables")? == binding() && body.get_view("extensions") == req.extensions()
+        }
+    }
+}
+
+test "HTTP request protects application and preflight headers in either method" {
+    let req = graphql_client.encode_request(lookup())?
+    for method in [Method.Post, Method.Get] {
+        let base = Options { method, ..endpoint() }
+        for name in ["", "broken name", "bad:", "AcCePt", "Content-Type", "HOST", "Content-Length",
+                     "transfer-encoding", "Connection"] {
+            let item = Header { name: name.clone(), value: "secret-value" }
+            denied(req, .{ headers: [item.clone()], ..base.clone() }, .Configuration)
+            denied(req, .{ preflight: move item, ..base.clone() }, .Configuration)
+        }
+        for value in ["secret-value\r\nInjected: 1", "secret-value\n", "secret-value\u{01}"] {
+            let item = Header { name: "X-App", value: value.clone() }
+            denied(req, .{ headers: [item.clone()], ..base.clone() }, .Configuration)
+            denied(req, .{ preflight: move item, ..base.clone() }, .Configuration)
+        }
+        for value in ["", " \t "] {
+            denied(req, .{ preflight: .{ name: "X-Check", value: value.clone() }, ..base.clone() }, .Configuration)
+        }
+        let item = Header { name: "X-Test", value: "secret-value" }
+        let other = Header { name: "x-TEST", value: "other" }
+        denied(req, .{ headers: [item.clone(), other.clone()], ..base.clone() }, .Configuration)
+        denied(req, .{ headers: [move item], preflight: move other, ..base.clone() }, .Configuration)
+        denied(req, .{ headers: [.{ name: "apollo-require-preflight", value: "2" }], ..base.clone() }, .Configuration)
+    }
+}

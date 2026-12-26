@@ -1,0 +1,49 @@
+namespace graphql_client_http
+
+// Check available space before each append. Never form an oversized escaped
+// URL or compute a length by multiplying an untrusted byte count.
+priv struct UrlWriter { limit: u64, url: str = "" }
+
+priv fn UrlWriter.write(mut out: UrlWriter, text: str) fails { graphql_client.TransportError } {
+    if text.len() > out.limit - out.url.len() { fail rejected(.UrlLimit) }
+    out.url.push(text)
+}
+
+priv fn UrlWriter.form(mut out: UrlWriter, value: str) fails { graphql_client.TransportError } {
+    for i in 0..value.len() {
+        let byte = value.byte(i)
+        if out.url.len() == out.limit { fail rejected(.UrlLimit) }
+        if byte < 128 && (std.text.is_ascii_alnum(byte) || byte == '*' || byte == '-' || byte == '.' || byte == '_') {
+            out.url.push_byte(byte)
+        } else if byte == ' ' {
+            out.url.push("+")
+        } else {
+            if out.limit - out.url.len() < 3 { fail rejected(.UrlLimit) }
+            out.url.push("%")
+            std.text.push_hex_u64_upper(mut out.url, byte.to_u64(), 2)
+        }
+    }
+}
+
+priv fn get_url(request: graphql_client.Request, options: Options) -> str fails { graphql_client.TransportError } {
+    if request.kind() != .Query { fail rejected(.Method) }
+    if !options.allow_get_bindings && (request.variables().len() > 0 || request.extensions().is_some()) {
+        fail rejected(.Bindings)
+    }
+    let out = UrlWriter { limit: options.max_url_bytes }
+    out.write(options.endpoint)?
+    let query = options.endpoint.find("?") ?? options.endpoint.len()
+    if query == options.endpoint.len() { out.write("?")? }
+    else if query + 1 < options.endpoint.len() && !options.endpoint.ends_with("&") { out.write("&")? }
+    out.write("query=")?
+    out.form(request.document())?
+    out.write("&operationName=")?
+    out.form(request.name())?
+    out.write("&variables=")?
+    out.form(std.json.encode(request.variables()))?
+    if request.extensions() is .Some(ext) {
+        out.write("&extensions=")?
+        out.form(std.json.encode(ext))?
+    }
+    move out.url
+}

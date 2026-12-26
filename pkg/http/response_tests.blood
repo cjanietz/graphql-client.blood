@@ -1,0 +1,124 @@
+namespace graphql_client_http
+
+priv const ERROR_BODY: str = "{\"errors\":[{\"message\":\"invalid\"}]}";
+
+priv fn response(code: u16, media: str, text: str) -> http.ClientResponse fails { http.InvalidHeader } {
+    let reply = http.ClientResponse { status: code, body: std.bytes.of_str(text) }
+    reply.headers.append("cOntent-TYPE", media)?
+    reply
+}
+
+priv fn refused(move reply: http.ClientResponse, reason: graphql_client.RejectionReason)
+        needs { std.test.Asserts } {
+    let code = reply.status
+    let result = try accept(move reply, .RequestId)
+    let status: Option<u16> = if code == 0 { .None } else { .Some(code) }
+    assert result is .Err(err) && err == graphql_client.TransportError.Rejected { reason, status }
+}
+
+test "HTTP response requires an unambiguous supported representation" {
+    for value in [MODERN, " \tApplication/GraphQL-Response+JSON ; Charset=\"UTF-8\"\t ",
+                  "application/graphql-response+JSON;charset=Utf-8;v=1",
+                  "application/graphql-response+json; foo=\"a;\\\"b\";\tcharset=utf-8"] {
+        let reply = response(200, value, ERROR_BODY)?
+        reply.headers.append("Content-Encoding", " iDentity\t")?
+        let raw = accept(move reply, .RequestId)?
+        assert raw.meta.media_type == .Some(MODERN)
+    }
+    refused(.{ status: 200 }, .Representation)
+    for value in ["", "application/json;", "application/json; charset", "application/json; =utf-8",
+                  "application/json; charset=", "application/json; charset=utf-8; CHARSET=utf-8",
+                  "application/json; charset=utf-8; charset=latin1", "application/json; charset=\"utf-8",
+                  "application/json; bad=x y", "application/json; a=\"x\"z", "application/json; charset=us-ascii",
+                  "application/json, application/json", "multipart/mixed; boundary=a", "text/json"] {
+        refused(response(200, value, ERROR_BODY)?, .Representation)
+    }
+    let missing = http.ClientResponse { status: 200 }
+    missing.headers.append_bytes("Content-Type", [255u8])?
+    refused(move missing, .Representation)
+    for value in [std.bytes.of_str(MODERN), std.bytes.of_str(LEGACY), [255u8]] {
+        let reply = response(200, MODERN, ERROR_BODY)?
+        reply.headers.append_bytes("Content-Type", value)?
+        refused(move reply, .Representation)
+    }
+    for coding in ["", "gzip", "deflate", "identity, gzip"] {
+        let reply = response(200, MODERN, ERROR_BODY)?
+        reply.headers.append("content-encoding", coding)?
+        refused(move reply, .Representation)
+    }
+    let repeated = response(200, MODERN, ERROR_BODY)?
+    repeated.headers.append("content-encoding", "identity")?
+    repeated.headers.append_bytes("Content-Encoding", [255u8])?
+    refused(move repeated, .Representation)
+}
+
+priv struct Counter { calls: std.sync.Atomic<u64> }
+
+impl graphql_client.Reader<u64> for Counter {
+    fn read(reader: Self, data: std.json.Value) -> u64 fails { graphql_client.DecodeError } {
+        let _ = reader.calls.fetch_add(1, .Relaxed)
+        data.len()
+    }
+}
+
+priv fn counted(move source: graphql_client.RequestParts) -> graphql_client.Operation<u64, Counter>
+        fails { graphql_client.Error } {
+    let req = graphql_client.encode_request(move source)?
+    graphql_client.operation(move req, Counter { calls: std.sync.Atomic.new(0u64) })
+}
+
+priv fn calls(reader: Counter) -> u64 { reader.calls.load(.Relaxed) }
+
+test "HTTP response classification uses both final status and media type" {
+    let op = counted(lookup())?
+    for code in [200u16, 201u16, 299u16, 400u16, 422u16, 500u16, 599u16] {
+        let raw = accept(response(code, MODERN, ERROR_BODY)?, .RequestId)?
+        let result = graphql_client.decode_response(op, raw)?
+        assert result.data is .Absent && result.errors[0].message == "invalid" && result.meta.status == .Some(code)
+        if code < 300 {
+            let legacy = accept(response(code, LEGACY, ERROR_BODY)?, .RequestId)?
+            let other = graphql_client.decode_response(op, legacy)?
+            assert other.data is .Absent && other.meta.media_type == .Some(LEGACY)
+        }
+    }
+    for code in [0u16, 99u16, 100u16, 199u16, 300u16, 307u16, 399u16, 600u16] {
+        refused(response(code, MODERN, ERROR_BODY)?, .Status)
+    }
+    for code in [400u16, 401u16, 403u16, 500u16] {
+        refused(response(code, LEGACY, ERROR_BODY)?, .Status)
+    }
+    refused(response(502, "text/html", ERROR_BODY)?, .Representation)
+    assert calls(op.reader()) == 0
+}
+
+test "HTTP response metadata selects one bounded visible identifier and excludes other fields" {
+    let reply = response(202, "Application/Json; charset=UTF-8", ERROR_BODY)?
+    reply.headers.append("Set-Cookie", "token=secret-cookie")?
+    reply.headers.append("Server", "secret-banner")?
+    reply.headers.append("X-Request-ID", "\t req-a  ")?
+    reply.headers.append("X-Correlation-ID", "other")?
+    let a = accept(reply.clone(), endpoint().id_header)?
+    let b = accept(reply.clone(), .CorrelationId)?
+    let c = accept(move reply, .Disabled)?
+    assert a.meta.status == .Some(202) && a.meta.media_type == .Some(LEGACY)
+    assert a.meta.correlation_id == .Some("req-a") && b.meta.correlation_id == .Some("other")
+    assert c.meta.correlation_id.is_none()
+    let max = std.text.repeat("x", 128)
+    let ok = response(200, LEGACY, ERROR_BODY)?
+    ok.headers.append("X-Request-Id", " $max\t")?
+    assert accept(move ok, .RequestId)?.meta.correlation_id == .Some(max)
+    let op = counted(lookup())?
+    for value in ["", " \t ", "two words", "a\tb", "é", std.text.repeat("x", 129)] {
+        let invalid = response(200, MODERN, ERROR_BODY)?
+        invalid.headers.append("x-request-id", value)?
+        let raw = accept(move invalid, .RequestId)?
+        assert graphql_client.decode_response(op, raw)?.meta.correlation_id.is_none()
+    }
+    for value in [std.bytes.of_str("two"), [255u8]] {
+        let invalid = response(200, MODERN, ERROR_BODY)?
+        invalid.headers.append_bytes("X-Request-Id", value)?
+        if value[0] == 255 { assert accept(invalid.clone(), .RequestId)?.meta.correlation_id.is_none() }
+        invalid.headers.append("x-request-id", "one")?
+        assert accept(move invalid, .RequestId)?.meta.correlation_id.is_none()
+    }
+}

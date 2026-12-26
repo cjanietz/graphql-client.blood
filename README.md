@@ -4,7 +4,31 @@ A Blood client for typed GraphQL queries and mutations. Generate selectors
 from a schema to build queries in Blood, or generate named operations from
 GraphQL files. Both produce the same runtime `Operation<T,R>`.
 
-## Milestone 5 · Schema selectors
+## Milestone 6 · HTTP transport
+
+Supply the optional [HTTP adapter](pkg/http/README.md) at the point of
+execution. The same call accepts a generated named operation or a projection.
+Both use POST by default and preserve partial data alongside GraphQL errors.
+Install the providers in `main` or a `test` after building the operation.
+
+```blood
+provide {
+    http.ClientFetch(http.ClientFetchConfig.default()),
+    http.Client.Bearer(token),
+    graphql_client_http.Adapter(.{ endpoint: "https://api.example.com/graphql" })
+} {
+    let response = graphql_client.execute(op)?
+}
+```
+
+Start with the [runnable stub example](examples/http.blood.example) and its
+[package manifest](examples/http-package.blood.example). The [adapter guide](pkg/http/README.md)
+explains required host services, single-attempt providers, opt-in GET, byte
+limits and cancellation. Blood 0.0.20's native TLS is pre-alpha and
+unaudited. Do not use it in production. Existing transports can keep their
+`send` signature and [extend exhaustive error matches](pkg/runtime/README.md#migrating-transport-error-matches).
+
+## Schema selectors
 
 The [DSL generator](pkg/dsl/README.md) accepts split SDL or one saved
 introspection result. Set `mode` to `"dsl"`, omit `documents` and install
@@ -83,7 +107,7 @@ python3 -B tests/consumers.py
 commit the generated sources with their ownership inventory. Filter by
 `--target catalog` or `--target changes` for selectors and `--target shop`
 or `--target edits` for named operations. The final command runs the examples
-in fresh Git consumers with a recording transport. The optional
+in fresh Git consumers with recording and stub transports. The optional
 `--shared-only` flag generates shared conversions for `operations`, `dsl`
 or `both`. Full `both` generation, subscriptions and incremental delivery
 remain outside this milestone.
@@ -111,7 +135,7 @@ Use `response.data` and `response.errors` directly when partial results are usef
 | [`graphql_client`](pkg/runtime/) | Runtime for typed operations, with only the Blood standard library |
 | [`graphql_client_codegen`](pkg/codegen/) | Offline schema and operation analysis for generation |
 | [`graphql_client_dsl`](pkg/dsl/) | Selection construction using the runtime and shared GraphQL library |
-| [`graphql_client_http`](pkg/http/) | Optional HTTP adapter |
+| [`graphql_client_http`](pkg/http/README.md) | Optional HTTP adapter |
 | [`blood_gql`](cmd/blood-gql/) | Command for file discovery, checking and generation |
 
 ## Verify the workspace
@@ -122,9 +146,10 @@ Use Blood 0.0.20. See [Contributing](CONTRIBUTING.md) for the toolchain and depe
 sh tests/verify.sh
 ```
 
-Verification compiles full and shared output in runtime-only, DSL-only and combined Git consumers and
-checks CLI drift, promotion, ownership and rollback. An isolated server executes
-the recorded Profile requests, and both typed consumers read the replies.
+Verification compiles full and shared output in runtime-only, DSL-only and combined Git consumers,
+checks the separate HTTP install and exercises CLI drift, promotion, ownership and rollback.
+Both typed consumers run Profile over recording, HTTP stubs and a real isolated
+loopback server. Fault tests cover lost mutation replies and interrupted reads.
 No running endpoint or adjacent source repositories are required.
 
 The test fixtures adapt examples from [graphql.blood](https://github.com/cjanietz/graphql.blood) and [graphql-server.blood](https://github.com/cjanietz/graphql-server.blood). See [LICENSE](LICENSE) for their MIT notice.

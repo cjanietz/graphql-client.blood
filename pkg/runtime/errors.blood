@@ -14,8 +14,16 @@ pub enum ProtocolProblem {
     Utf8, Json, DuplicateKey, Envelope, Data, Errors, Message, Locations, Path, Extensions
 }
 
+/// Closed reasons keep provider diagnostics and request data out of errors.
 @derive(Copy, Eq, Show)
-pub enum TransportError { Cancelled, Timeout, Unavailable, Exhausted }
+pub enum RejectionReason { Configuration, Method, Bindings, UrlLimit, Status, Representation }
+
+@derive(Copy, Eq, Show)
+pub enum TransportError {
+    Cancelled, Timeout, Unavailable, Exhausted,
+    Rejected { reason: RejectionReason, status: Option<u16> = .None },
+    ReplyTooLarge
+}
 
 /// None signals a missing response key. An explicit JSON null is Some(.Null).
 pub struct DecodeError {

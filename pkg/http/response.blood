@@ -1,0 +1,116 @@
+namespace graphql_client_http
+
+priv const MODERN: str = "application/graphql-response+json";
+priv const LEGACY: str = "application/json";
+
+priv fn skip_ows(text: str, offset: u64) -> u64 {
+    let at = offset
+    while at < text.len() && http.is_ows(text.byte(at)) { at += 1 }
+    at
+}
+
+// Count raw entries first. get_all would silently discard a duplicate with
+// invalid UTF-8. Only SP and HTAB are optional HTTP whitespace.
+priv fn single(headers: http.ClientHeaders, name: str, max_bytes: u64 = std.u64.MAX) -> Option<str> {
+    let found = false
+    for entry in headers.entries() {
+        if std.text.eq_ignore_ascii_case(entry.name, name) {
+            if found { return .None }
+            found = true
+        }
+    }
+    let .Some(bytes) = headers.get_bytes(name) else { return .None }
+    let start = 0u64
+    let end = bytes.len()
+    while start < end && http.is_ows(bytes[start]) { start += 1 }
+    while end > start && http.is_ows(bytes[end - 1]) { end -= 1 }
+    if start == end || end - start > max_bytes { return .None }
+    .Some(std.bytes.to_str(bytes[start..end]) ?? return .None)
+}
+
+// Values may contain quoted semicolons and escaped quotes. Header insertion
+// already excludes control bytes other than HTAB.
+priv fn parameter_end(text: str, start: u64) -> Option<u64> {
+    if start == text.len() { return .None }
+    if text.byte(start) != '"' {
+        let end = http.token_end(text, start, text.len())
+        if end == start { return .None }
+        return .Some(end)
+    }
+    let at = start + 1
+    while at < text.len() {
+        if text.byte(at) == '"' { return .Some(at + 1) }
+        if text.byte(at) == '\\' { at += 1 }
+        at += 1
+    }
+    .None
+}
+
+priv fn media_type(text: str) -> Option<str> {
+    let end = text.find(";") ?? text.len()
+    let last = end
+    while last > 0 && http.is_ows(text.byte(last - 1)) { last -= 1 }
+    let media = if std.text.eq_ignore_ascii_case(text[0..last], MODERN) { MODERN }
+                else if std.text.eq_ignore_ascii_case(text[0..last], LEGACY) { LEGACY }
+                else { return .None }
+    let at = end
+    let charset = false
+    while at < text.len() {
+        if text.byte(at) != ';' { return .None }
+        let name = skip_ows(text, at + 1)
+        let eq = http.token_end(text, name, text.len())
+        if eq == name || eq == text.len() || text.byte(eq) != '=' { return .None }
+        let start = eq + 1
+        let .Some(stop) = parameter_end(text, start) else { return .None }
+        if std.text.eq_ignore_ascii_case(text[name..eq], "charset") {
+            if charset { return .None }
+            let value = text[start..stop]
+            if !std.text.eq_ignore_ascii_case(value, "utf-8") &&
+               !std.text.eq_ignore_ascii_case(value, "\"utf-8\"") { return .None }
+            charset = true
+        }
+        at = skip_ows(text, stop)
+    }
+    .Some(move media)
+}
+
+priv fn representation(headers: http.ClientHeaders) -> Option<str> {
+    if headers.contains("Content-Encoding") {
+        let .Some(coding) = single(headers, "Content-Encoding") else { return .None }
+        if !std.text.eq_ignore_ascii_case(coding, "identity") { return .None }
+    }
+    let .Some(text) = single(headers, "Content-Type") else { return .None }
+    media_type(text)
+}
+
+priv fn identifier(headers: http.ClientHeaders, choice: IdHeader) -> Option<str> {
+    let name = match choice {
+        .RequestId => "X-Request-Id",
+        .CorrelationId => "X-Correlation-Id",
+        .Disabled => return .None
+    }
+    let .Some(value) = single(headers, name, 128) else { return .None }
+    for i in 0..value.len() {
+        if value.byte(i) < 33 || value.byte(i) > 126 { return .None }
+    }
+    .Some(move value)
+}
+
+priv fn status_of(code: u16) -> Option<u16> {
+    if code == 0 { .None } else { .Some(code) }
+}
+
+priv fn accept(move response: http.ClientResponse, choice: IdHeader) -> graphql_client.RawReply
+        fails { graphql_client.TransportError } {
+    let code = response.status
+    let status = status_of(code)
+    if code < 200 || (code >= 300 && code < 400) || code >= 600 {
+        fail .Rejected { reason: .Status, status }
+    }
+    let .Some(media) = representation(response.headers) else {
+        fail .Rejected { reason: .Representation, status }
+    }
+    if media == LEGACY && code >= 400 { fail .Rejected { reason: .Status, status } }
+    let correlation_id = identifier(response.headers, choice)
+    .{ body: move response.body, meta: .{ status, media_type: .Some(move media), correlation_id: move correlation_id } }
+}

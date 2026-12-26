@@ -1,5 +1,55 @@
 namespace graphql_client_http
 
+@derive(Copy, Eq)
+pub enum Method { Post, Get }
+
+@derive(Copy, Eq)
+pub enum IdHeader { RequestId, CorrelationId, Disabled }
+
+pub struct Header { name: str, value: str }
+
+/// Scope these options to an endpoint and credential lifetime. GET exposes
+/// the document, including literals, even when bindings are disabled.
+pub struct Options {
+    endpoint: str
+    method: Method = .Post
+    allow_get_bindings: bool = false
+    max_url_bytes: u64 = 8192
+    preflight: Header = .{ name: "Apollo-Require-Preflight", value: "1" }
+    headers: Vec<Header> = []
+    id_header: IdHeader = .RequestId
+    timeout: http.ClientTimeout = http.ClientTimeout.default()
+    max_response_bytes: Option<u64> = .None
+}
+
+// Never keep a provider error. It may own a URL, credentials or body bytes.
+priv fn failure(error: http.ClientError) -> graphql_client.TransportError {
+    match error {
+        .Response { kind: .BodyTooLarge { .. }, .. } => .ReplyTooLarge,
+        .Response { kind: .Status, status, .. } => .Rejected { reason: .Status, status: status_of(status) },
+        .Request { kind: .Cancelled, .. } => .Cancelled,
+        .Request { kind: .Timeout { .. }, .. } => .Timeout,
+        .Request { kind: .InvalidHeader { .. }, .. } | .Request { kind: .InvalidUrl { .. }, .. } =>
+            rejected(.Configuration),
+        _ => .Unavailable
+    }
+}
+
+/// Supply a single-hop, unfiltered Client. Its bounded execute owns and
+/// closes the body handle on every exit, including a failed last read.
+pub layer Adapter(move options: Options): graphql_client.Transport needs { http.Client } {
+    fn send(request: graphql_client.Request) -> graphql_client.RawReply fails { graphql_client.TransportError } {
+        if std.tasks.scope_cancelled() { fail .Cancelled }
+        let req = prepare(request, options)?
+        if std.tasks.scope_cancelled() { fail .Cancelled }
+        let result = try http.Client.execute(req)
+        match move result {
+            .Err(error) => fail failure(error),
+            .Ok(reply) => accept(move reply, options.id_header)?
+        }
+    }
+}
+
 test "workspace HTTP distinguishes GET and POST retry semantics" {
     assert http.Method.Get.is_idempotent()
     assert !http.Method.Post.is_idempotent()

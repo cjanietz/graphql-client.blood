@@ -1,0 +1,60 @@
+namespace sample
+
+struct Message {}
+impl graphql_client.Reader<str> for Message {
+    fn read(reader: Self, data: std.json.Value) -> str fails { graphql_client.DecodeError } {
+        graphql_client.field(data, "message", graphql_client.StringReader {})?
+    }
+}
+
+fn message() -> graphql_client.Operation<str, Message> fails { graphql_client.Error } {
+    let request = graphql_client.encode_request(.{ name: "Hello", document: "query Hello { message }" })?
+    graphql_client.operation(move request, Message {})
+}
+
+test "HTTP example single request with scoped authentication" {
+    let op = message()?
+    let headers = http.ClientHeaders.new()
+    headers.append("Content-Type", "application/graphql-response+json")?
+    headers.append("X-Request-Id", "greeting-1")?
+    let stub = http.ClientStubConfig { default_reply: .Some(.Ok {
+        status: 200, headers: move headers, body: std.bytes.of_str("{\"data\":{\"message\":\"Hello\"}}")
+    }) }
+    let token = "synthetic-token"
+    let result = provide {
+        http.Client.Stub(move stub),
+        http.Client.Bearer(token.clone()),
+        graphql_client_http.Adapter(.{ endpoint: "https://example.test/graphql" })
+    } {
+        let response = graphql_client.execute(op)?
+        let log = http.ClientStubCtrl.requests()
+        assert log.len() == 1 && log[0].method == .Post
+        assert log[0].headers.get("Authorization") == .Some("Bearer $token")
+        assert log[0].body is .Json { data } && data == op.request().body() && !data.contains(token)
+        response
+    }
+    assert graphql_client.require_data(result)? == "Hello"
+    assert result.meta.status == .Some(200) && result.meta.correlation_id == .Some("greeting-1")
+}
+
+test "HTTP example safe rejection from a gateway" {
+    let op = message()?
+    let headers = http.ClientHeaders.new()
+    headers.append("Content-Type", "application/json")?
+    let stub = http.ClientStubConfig { default_reply: .Some(.Ok {
+        status: 401, headers: move headers, body: std.bytes.of_str("{\"detail\":\"private\"}")
+    }) }
+    provide {
+        http.Client.Stub(move stub),
+        http.Client.Bearer("synthetic-token"),
+        graphql_client_http.Adapter(.{ endpoint: "https://example.test/graphql" })
+    } {
+        let outcome = try graphql_client.execute(op)
+        let .Err(error) = outcome else { assert false; return }
+        assert error is .Transport(.Rejected { reason: .Status, status: .Some(401) })
+        let text = std.text.show(error)
+        assert text.contains("401") && !text.contains("synthetic-token")
+        assert !text.contains("example.test") && !text.contains("private")
+        assert http.ClientStubCtrl.request_count() == 1 && http.ClientStubCtrl.open_body_count() == 0
+    }
+}

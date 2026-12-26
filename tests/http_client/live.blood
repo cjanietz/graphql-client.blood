@@ -1,0 +1,148 @@
+namespace sample
+
+priv fn metadata(meta: graphql_client.ResponseMeta, id: str, expected: u16) -> bool {
+    meta.status == .Some(expected) && meta.media_type == .Some("application/graphql-response+json") &&
+        meta.correlation_id is .Some(value) && value == id
+}
+
+priv fn profile_exchange(case: str, run: str) -> str needs { graphql_client.Transport } {
+    let op = sample_operation("42", 3) ?? return ""
+    let outcome = try graphql_client.execute(op)
+    if case == "denied" {
+        if outcome is .Err(.Transport(.Rejected { reason: .Status, status: .Some(401) })) {
+            return "\"rejected\":401"
+        }
+        return ""
+    }
+    if case == "restricted" {
+        if outcome is .Err(.Transport(.Unavailable)) { return "\"unavailable\":true" }
+        return ""
+    }
+    let .Ok(out) = outcome else { return "" }
+    if !metadata(out.meta, run, 200) { return "" }
+    let .Value(model) = out.data else { return "" }
+    if case == "partial" {
+        if out.errors.len() != 1 || out.errors[0].path != [.Key("user"), .Key("label")] { return "" }
+    } else if out.errors.len() != 0 { return "" }
+    let result = "{\"data\":{\"user\":${observed(model)}}}"
+    let body = op.request().body()
+    "\"result\":$result,\"prepared\":${std.json.encode(body)},\"errors\":${out.errors.len()}"
+}
+
+priv fn validation(run: str) -> str needs { graphql_client.Transport } {
+    let .Ok(op) = try probe(.{ name: "Invalid", document: "query Invalid { nonexistent }" }) else { return "" }
+    let .Ok(out) = try graphql_client.execute(op) else { return "" }
+    if !metadata(out.meta, run, 400) || read_count(op.reader()) != 0 || out.errors.is_empty() { return "" }
+    if out.data is .Absent { return "\"errors\":${out.errors.len()}" }
+    ""
+}
+
+priv fn cancel_after_receipt(op: graphql_client.Operation<u64, Probe>, run: str) -> bool
+        needs { graphql_client.Transport, std.tasks.Tasks, std.sys.Fs, std.sys.Clock } {
+    scope {
+        let token = std.tasks.scope_token()
+        let gate = fork {
+            let start = std.sys.Clock.now()
+            let fired = false
+            while std.sys.Clock.now() - start < 3_000_000_000 {
+                if (std.sys.Fs.read_text("received") ?? "") == run {
+                    fired = true
+                    token.cancel()
+                    break
+                }
+                std.sys.Clock.sleep(std.time.millis(5))
+            }
+            fired
+        }
+        let out = try graphql_client.execute(op)
+        let fired = std.tasks.Task.join_ok<bool>(move gate)
+        fired && out is .Err(.Transport(.Cancelled))
+    }
+}
+
+priv fn fault(case: str, run: str) -> str
+        needs { graphql_client.Transport, std.tasks.Tasks, std.sys.Fs, std.sys.Clock } {
+    let write = case == "lost" || case == "withheld"
+    let parts = if write {
+        graphql_client.RequestParts { kind: .Mutation, name: "Write", document: "mutation Write { write }" }
+    } else {
+        graphql_client.RequestParts { name: "Probe", document: "query Probe { ok }",
+            limits: .{ reply_bytes: if case == "chunked" { 10 } else { 1024 } } }
+    }
+    let .Ok(op) = try probe(move parts) else { return "" }
+    let start = std.sys.Clock.now()
+    let category = if case == "cancel" {
+        if !cancel_after_receipt(op, run) { return "" }
+        "cancelled"
+    } else {
+        let out = try graphql_client.execute(op)
+        match out {
+            .Err(.Protocol { reason: .Json, .. }) => "protocol",
+            .Err(.Transport(.Unavailable)) => "unavailable",
+            .Err(.Transport(.Timeout)) => "timeout",
+            .Err(.Limit(.ReplyBytes)) => "limit",
+            .Err(.Transport(.Rejected { reason: .Status, status: .Some(307) })) => "redirect",
+            _ => return ""
+        }
+    }
+    let elapsed = (std.sys.Clock.now() - start) / 1_000_000
+    "\"category\":\"$category\",\"reads\":${read_count(op.reader())},\"elapsed_ms\":$elapsed"
+}
+
+priv fn exchange(case: str, run: str) -> str
+        needs { graphql_client.Transport, std.tasks.Tasks, std.sys.Fs, std.sys.Clock } {
+    match case {
+        "post" | "get" | "partial" | "denied" | "restricted" => profile_exchange(case, run),
+        "invalid" => validation(run),
+        _ => fault(case, run)
+    }
+}
+
+// Only this test executable permits loopback. A numeric port is the sole
+// destination input. LiteralLookup cannot consult DNS.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll,
+                            std.sys.Random, std.sys.TlsRoots } {
+    let args = std.os.args()
+    if args.len() != 3 { return 2 }
+    let port = std.num.parse_u64(args[0]) ?? return 3
+    if port == 0 || port > 65535 { return 3 }
+    let run = args[1].clone()
+    let case = args[2].clone()
+    let get = case == "get" || case == "get-drop"
+    let timeout = http.ClientTimeout { connect_ms: 2000, headers_ms: 3000, idle_ms: 3000, total_ms: 5000 }
+    if case == "slow" { timeout.idle_ms = 400; timeout.total_ms = 900 }
+    if case == "withheld" { timeout.headers_ms = 700 }
+    let options = graphql_client_http.Options {
+        endpoint: "http://127.0.0.1:$port/graphql",
+        method: if get { .Get } else { .Post },
+        allow_get_bindings: case == "get",
+        headers: [.{ name: "X-Test-Run", value: run.clone() }],
+        timeout
+    }
+    let token = if case == "denied" { "denied" } else if case == "partial" { "partial" } else { "synthetic" }
+    let fields = provide { std.tasks.PoolTasks, http.LiteralLookup } {
+        if get {
+            // ClientFetch can replay a GET after a pre-byte disconnect.
+            let config = http.ClientReactorConfig { allow_http: true, allow_private_ips: true, max_idle_per_host: 0 }
+            provide { http.Client.Reactor(config), http.Client.Bearer(move token),
+                      graphql_client_http.Adapter(move options) } {
+                let result = exchange(case, run)
+                if http.ClientReactorCtrl.open_body_count() > 0 { return 4 }
+                result
+            }
+        } else {
+            let config = if case == "restricted" { http.ClientFetchConfig.default() }
+                         else { http.ClientFetchConfig { allow_http: true, allow_private_ips: true } }
+            provide { http.ClientFetch(config), http.Client.Bearer(move token),
+                      graphql_client_http.Adapter(move options) } {
+                let result = exchange(case, run)
+                if http.ClientFetchCtrl.open_body_count() > 0 { return 4 }
+                result
+            }
+        }
+    }
+    if fields.is_empty() { return 5 }
+    let record = "{\"run\":${std.json.encode(run)},$fields}"
+    std.sys.write_text("client.json", record) ?? return 6
+    0
+}

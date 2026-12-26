@@ -30,8 +30,9 @@ jobs:
           blood -V
           blood pkg fetch
           python3 -B tests/interop.py --fetch
-          git diff --exit-code -- package.lock tests/server/package.lock
-      - name: Verify the workspace, Profile, server and Git consumers
+          python3 -B tests/http_server.py --fetch
+          git diff --exit-code -- package.lock tests/server/package.lock tests/http_server/package.lock
+      - name: Verify the workspace, Profile, HTTP loopback and Git consumers
         run: sh tests/verify.sh
       - name: Check that tracked inputs stayed unchanged
         run: git diff --exit-code

@@ -61,7 +61,17 @@ By default both `decode_response` and `execute` return valid partial data. For c
 
 The [adapter example](../../examples/adapter.blood.example) defines an application layer implementing `graphql_client.Transport`. Its `send` method receives a borrowed checked request and returns an owned `RawReply` or a `TransportError`. Wire the layer with Blood's `provide` and call `graphql_client.execute(op)?`. A network adapter should enforce the reply byte budget while receiving data, before buffering the whole body. The runtime has no default provider, endpoint, credential store or HTTP status policy.
 
-An accepted query or mutation sends once. A declared subscription fails locally. A cancellation, timeout or unavailable transport returns a distinct `Error.Transport` without retry. In particular a timeout does not determine whether a mutation took effect. A successful send follows the same validation, reading and error policy as standalone decoding.
+An accepted query or mutation sends once. A declared subscription fails locally. A successful send follows the same validation, reading and error policy as standalone decoding. A failed send never calls a reader. After dispatch, a failed mutation may already have taken effect. The runtime neither retries nor sends a follow-up to determine the outcome.
+
+### Migrating transport error matches
+
+The `send` signature is unchanged. Add `Rejected` and `ReplyTooLarge` arms to exhaustive matches on `TransportError`, as in the [custom adapter](../../examples/adapter.blood.example). The enum remains copyable and comparable.
+
+| Failure returned from `send` | Outcome of `execute` |
+| --- | --- |
+| `Rejected { reason, status }` | `Error.Transport` with that rejection. Local `Configuration`, `Method`, `Bindings` and `UrlLimit` have no status. `Status` and `Representation` can carry the received status. |
+| `ReplyTooLarge` | `Error.Limit(.ReplyBytes)`, the same as a standalone reply over budget |
+| `Cancelled`, `Timeout`, `Unavailable` or `Exhausted` | `Error.Transport` with the original reason |
 
 For tests, supply `graphql_client.Recording(move script)` with a vector of `Result<RawReply, TransportError>`. Inside the provider, inspect `RecordingLog.request_count()` and `RecordingLog.requests()`. Each send records an owned snapshot before taking the next outcome. An empty script reports `Exhausted`. Each provider starts with a new log. Snapshots contain original variables, so keep them away from application logs.
 

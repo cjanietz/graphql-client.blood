@@ -1,0 +1,130 @@
+namespace fixture
+
+@derive(std.Json)
+struct People {
+    calls: u64 = 0
+    id: str = ""
+    first: i64 = -1
+}
+
+impl graphql_server.Resolver<str> for People {
+    fn resolve(mut people: Self, ctx: str, binding: u64, key: str, parent: graphql.Node,
+               args: graphql_server.Variables) -> Result<Option<graphql.Node>, graphql_server.Problem> {
+        people.calls += 1
+        if key == "user" {
+            let .Some(id) = args.values.get_view("id") else { return .Err(.{ message: "Missing ID" }) }
+            if id.kind != .StringValue { return .Err(.{ message: "Expected string ID" }) }
+            people.id = id.value.clone()
+            return .Ok(.Some(graphql_server.object_value("User")))
+        }
+        if key == "name" { return .Ok(.Some(graphql_server.string_value("Ada"))) }
+        if key == "nickname" {
+            if ctx == "partial" { return .Err(.{ message: "Hidden nickname" }) }
+            return .Ok(.Some(graphql_server.null_value()))
+        }
+        if key == "posts" {
+            let .Some(n) = args.values.get_view("first") else { return .Err(.{ message: "Missing first" }) }
+            if n.kind != .IntValue { return .Err(.{ message: "Expected integer first" }) }
+            people.first = std.num.parse_i64(n.value) ?? return .Err(.{ message: "Invalid first" })
+            return .Ok(.Some(graphql.Node {
+                kind: .ListValue, children: [graphql_server.object_value("Post")]
+            }))
+        }
+        if key == "title" { return .Ok(.Some(graphql_server.string_value("hello"))) }
+        .Ok(.None)
+    }
+}
+
+struct Identity { run: str = "" }
+
+impl graphql_server_http.Factory<str> for Identity {
+    fn context(factory: Self, authorization: str) -> Option<graphql_server_http.Context<str>> {
+        if authorization != "Bearer synthetic" && authorization != "Bearer partial" { return .None }
+        .Some(.{ value: if authorization == "Bearer partial" { "partial" } else { "full" },
+                 request_id: factory.run.clone() })
+    }
+}
+
+@derive(std.Json)
+struct Exchange {
+    run: str
+    method: str
+    target: str
+    body: str
+    digest: str
+    resolver: People
+    response: str
+}
+
+priv fn text(rx: [u8], span: std.bytes.Span) -> str {
+    let at = span.off.to_u64()
+    std.bytes.to_str(rx[at..at + span.len.to_u64()]) ?? ""
+}
+
+priv fn document(body: str, target: str) -> str {
+    if body.is_empty() {
+        let params = target.split_once("?") ?? return ""
+        return std.url.query_param(params.after, "query") ?? ""
+    }
+    let obj = std.json.Value.parse(body) ?? return ""
+    let .Some(query) = obj.get_view("query") else { return "" }
+    query.as_str() ?? ""
+}
+
+struct Capture {
+    inner: graphql_server_http.Handler<str, graphql_server.Plain, People, Identity>
+    pending: Vec<Exchange> = []
+}
+
+impl http.Handler for Capture {
+    fn check_head(mut h: Self, head: http.RequestHead, rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool {
+        h.inner.check_head(head, rx, date, mut tx)
+    }
+
+    fn handle(mut h: Self, req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let target = text(rx, req.head.target)
+        let body = text(rx, req.body)
+        let id = http.header(rx, req.head, "x-test-run") ?? return
+        let run = text(rx, id)
+        h.inner.factory.run = run.clone()
+        h.inner.resolver = People {}
+        let start = tx.len()
+        h.inner.handle(req, rx, date, close, mut tx)
+        let result = Exchange {
+            run: move run, method: if req.head.method == .Get { "GET" } else { "POST" },
+            digest: graphql_server.digest(document(body, target)), target: move target, body: move body,
+            resolver: h.inner.resolver.clone(), response: std.bytes.to_str(tx.view_range(start, tx.len())) ?? ""
+        }
+        h.pending.push(move result)
+    }
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock }
+        fails { std.sys.IoError, std.Malformed } {
+    let root = std.sys.Fs.read_text("root.graphqls")?
+    let posts = std.sys.Fs.read_text("posts.graphqls")?
+    let .Ok(server) = graphql_server.server(.{ sdl: .Some("$root\n$posts") }, graphql_server.Plain {}) else { return }
+    if (try graphql_server.start(mut server)) is .Err(_) { return }
+    let handler = Capture { inner: .{ server: move server, resolver: .{}, factory: .{} } }
+    let listener = http.listen(0)?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let fd = listener.borrow().raw_fd()
+    let sockets = http.SocketTransport { listener: fd }
+    let reactor = http.Reactor.open(.{}, fd, 16)?
+    defer reactor.close_sockets(sockets)
+    let date = http.DateCache.new()
+    let port = std.sys.Net.local_port(listener)?
+    std.sys.Fs.write_atomic("ready", std.bytes.of_str("$port"))?
+    // The handler only sees the received bytes. The host owns test I/O.
+    let sequence = 0u64
+    while true {
+        reactor.wait(std.sys.Clock.now() / 1_000_000)?
+        reactor.dispatch_with_sockets(sockets, mut handler, date.now())?
+        for exchange in handler.pending {
+            sequence += 1
+            std.sys.Fs.write_atomic("exchange-$sequence.json", std.bytes.of_str(std.json.encode(exchange)))?
+        }
+        handler.pending.clear()
+    }
+}

@@ -1,0 +1,79 @@
+namespace graphql_client_http
+
+priv const ACCEPT: str = "application/graphql-response+json, application/json;q=0.9";
+
+priv fn rejected(reason: graphql_client.RejectionReason) -> graphql_client.TransportError {
+    .Rejected { reason }
+}
+
+// parse_url discards fragments. Reject them first and check every escape,
+// including escapes in the path and in unrelated endpoint parameters.
+priv fn valid_endpoint(url: str) -> bool {
+    if url.contains("#") { return false }
+    if (try http.parse_url(url)) is .Err(_) { return false }
+    for i in 0..url.len() {
+        if url.byte(i) == '%' && (url.len() - i < 3 ||
+           !std.text.is_ascii_hexdigit(url.byte(i + 1)) ||
+           !std.text.is_ascii_hexdigit(url.byte(i + 2))) { return false }
+    }
+    let start = url.find("?") ?? return true
+    let at = start + 1
+    while at < url.len() {
+        let next = std.text.find_byte_in(url, at, url.len(), '&')
+        let end = std.text.find_byte_in(url, at, next, '=')
+        let key = ""
+        if (try std.enc.push_percent_decode_form(mut key, url[at..end])) is .Err(_) { return false }
+        if key == "query" || key == "operationName" || key == "variables" || key == "extensions" {
+            return false
+        }
+        if next == url.len() { break }
+        at = next + 1
+    }
+    true
+}
+
+priv fn reserved(name: str) -> bool {
+    match std.text.ascii_lower_str(name) {
+        "accept" | "content-type" | "host" | "content-length" |
+        "transfer-encoding" | "connection" => true,
+        _ => false
+    }
+}
+
+priv fn request_headers(options: Options) -> http.ClientHeaders fails { graphql_client.TransportError } {
+    let pre = options.preflight
+    if reserved(pre.name) || pre.value.trim_view().is_empty() || !http.is_valid_header(pre.name, pre.value) {
+        fail rejected(.Configuration)
+    }
+    let headers = http.ClientHeaders.new()
+    try {
+        headers.append("Accept", ACCEPT)?
+        if options.method == .Post { headers.append("Content-Type", "application/json")? }
+        else { headers.append(pre.name, pre.value)? }
+        for item in options.headers {
+            if reserved(item.name) || std.text.eq_ignore_ascii_case(pre.name, item.name) ||
+               headers.contains(item.name) { fail rejected(.Configuration) }
+            headers.append(item.name, item.value)?
+        }
+    } catch { _ => fail rejected(.Configuration) }
+    headers
+}
+
+priv fn prepare(request: graphql_client.Request, options: Options) -> http.ClientRequest fails { graphql_client.TransportError } {
+    // Transport.send is also available directly, outside execute's guard.
+    if request.kind() == .Subscription { fail rejected(.Method) }
+    if options.timeout.total_ms == 0 || !valid_endpoint(options.endpoint) {
+        fail rejected(.Configuration)
+    }
+    let headers = request_headers(options)?
+    let req = match options.method {
+        .Post => http.ClientRequest.post(options.endpoint).with_json_body(request.body().to_owned()),
+        .Get => http.ClientRequest.get(get_url(request, options)?)
+    }
+    req.headers = move headers
+    req.timeout = options.timeout
+    let limit = request.limits().reply_bytes
+    req.max_response_bytes = limit
+    if options.max_response_bytes is .Some(cap) && cap < limit { req.max_response_bytes = cap }
+    req
+}

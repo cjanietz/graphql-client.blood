@@ -1,0 +1,9 @@
+Package {
+    name: "sample"
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "graphql_client", caps: [] }
+        Dep { name: "graphql_client_http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

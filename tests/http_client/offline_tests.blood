@@ -1,0 +1,150 @@
+namespace sample
+
+priv const ENDPOINT: str = "https://example.test/graphql";
+priv const SUCCESS: str = "{\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":\"hello\"}]}}}";
+
+priv fn scripted(status: u16, text: str) -> http.ClientStubConfig fails { http.InvalidHeader } {
+    let headers = http.ClientHeaders.new()
+    headers.append("Content-Type", "application/graphql-response+json")?
+    .{ default_reply: .Some(.Ok { status, headers: move headers, body: std.bytes.of_str(text) }) }
+}
+
+priv fn observe(stage: str, request: str, user: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let run = std.sys.Fs.read_text("exchange/$stage.id")?
+    let evidence = "{\"run\":\"$run\",\"request\":$request,\"result\":{\"data\":{\"user\":$user}}}"
+    std.sys.write_text("exchange/$stage.json", evidence)?
+}
+
+test "HTTP consumer Profile independently records and posts the checked operation" {
+    provide { std.sys.Host } {
+        for (case_name, id, first) in [("reference", "42", 3i32), ("escaped", "a\"b\\λ", 5i32), ("page", "42", 7i32)] {
+            let op = sample_operation(id, first)?
+            let direct = graphql_client.decode_response(op, graphql_client.RawReply.json(SUCCESS))?
+            check_ada(graphql_client.require_data(direct)?)
+            let recorded = provide { graphql_client.Recording([.Ok(graphql_client.RawReply.json(SUCCESS))]) } {
+                let out = graphql_client.execute(op)?
+                let log = graphql_client.RecordingLog.requests()
+                assert log.len() == 1 && log[0].body() == op.request().body()
+                observe("recording-$case_name", log[0].body(), observed(graphql_client.require_data(out)?))?
+                out
+            }
+            let received = provide {
+                http.Client.Stub(scripted(200, SUCCESS)?), graphql_client_http.Adapter(.{ endpoint: ENDPOINT })
+            } {
+                let out = graphql_client.execute(op)?
+                let log = http.ClientStubCtrl.requests()
+                assert log.len() == 1 && log[0].method == .Post && http.ClientStubCtrl.open_body_count() == 0
+                let .Json { data } = log[0].body else { assert false; return }
+                assert data == op.request().body()
+                observe("stub-$case_name", data, observed(graphql_client.require_data(out)?))?
+                out
+            }
+            check_ada(graphql_client.require_data(recorded)?)
+            check_ada(graphql_client.require_data(received)?)
+            assert received.meta.status == .Some(200) && recorded.meta.status.is_none()
+        }
+    }
+}
+
+test "HTTP consumer preserves the original generated query with nested extensions" {
+    provide { std.sys.Host } {
+        let op = sample_operation("a\"b\\λ", 5)?
+        let ext = std.json.Value.parse("{\"trace\":{\"values\":[\" +%&=雪\",null]}}")?
+        let request = graphql_client.encode_request(.{
+            name: op.request().name().to_owned(), document: op.request().document().to_owned(),
+            variables: op.request().variables().to_owned(), extensions: .Some(move ext)
+        })?
+        provide { http.Client.Stub(scripted(200, SUCCESS)?), graphql_client_http.Adapter(.{ endpoint: ENDPOINT }) } {
+            let raw = graphql_client.Transport.send(request)?
+            let log = http.ClientStubCtrl.requests()
+            assert log.len() == 1 && log[0].method == .Post
+            let .Json { data } = log[0].body else { assert false; return }
+            assert data == request.body()
+            let out = graphql_client.decode_response(op, raw)?
+            observe("stub-extended", data, observed(graphql_client.require_data(out)?))?
+        }
+    }
+}
+
+test "HTTP consumer null user missing alias partial data root null and request errors agree" {
+    let op = sample_operation("42", 3)?
+    let user = "\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":\"hello\"}]}"
+    let error = "{\"message\":\"hidden\",\"path\":[\"user\",\"label\"],\"extensions\":{\"code\":\"HIDDEN\"}}"
+    let partial = "{\"data\":{$user},\"errors\":[$error],\"extensions\":{\"trace\":7}}"
+    let replies = ["{\"data\":{\"user\":null}}", "{\"data\":{\"user\":{\"name\":\"Ada\",\"posts\":[]}}}",
+                   partial, "{\"data\":null,\"errors\":[$error]}", "{\"errors\":[$error]}"]
+    for i in 0..replies.len() {
+        let status: u16 = if i == 4 { 400 } else { 200 }
+        let recorded = provide { graphql_client.Recording([.Ok(graphql_client.RawReply.json(replies[i]))]) } {
+            let result = try graphql_client.execute(op)
+            assert graphql_client.RecordingLog.request_count() == 1
+            result
+        }
+        let received = provide {
+            http.Client.Stub(scripted(status, replies[i])?), graphql_client_http.Adapter(.{ endpoint: ENDPOINT })
+        } {
+            let result = try graphql_client.execute(op)
+            assert http.ClientStubCtrl.request_count() == 1 && http.ClientStubCtrl.open_body_count() == 0
+            result
+        }
+        if received is .Ok(response) { assert response.meta.status == .Some(status) }
+        for result in [move recorded, move received] {
+            if i == 1 {
+                assert result is .Err(.Model(m)) && m.detail.path == [.Key("user"), .Key("label")] &&
+                       m.detail.actual.is_none() && m.detail.expected == "String"
+                continue
+            }
+            let .Ok(out) = result else { assert false; return }
+            if i == 0 { check_null_user(graphql_client.require_data(out)?); continue }
+            assert out.errors.len() == 1 && out.errors[0].message == "hidden"
+            assert out.errors[0].path == [.Key("user"), .Key("label")]
+            assert out.errors[0].extensions == .Some(std.json.Value.parse("{\"code\":\"HIDDEN\"}")?)
+            if i == 2 {
+                let .Value(model) = out.data else { assert false; return }
+                check_ada(model)
+                assert out.extensions == .Some(std.json.Value.parse("{\"trace\":7}")?)
+            } else if i == 3 { assert out.data is .Null }
+            else { assert out.data is .Absent }
+        }
+    }
+}
+
+test "HTTP consumer invalid request subscription local policy and forbidden GET dispatch zero times" {
+    let op = sample_operation("42", 3)?
+    let sub = probe(.{ kind: .Subscription, name: "Updates", document: "subscription Updates { updates }" })?
+    provide { http.Client.Stub(.{}) } {
+        provide { graphql_client_http.Adapter(.{ endpoint: "/relative" }) } {
+            let invalid = try graphql_client.encode_request(.{ name: "Invalid", document: "" })
+            let rejected = try graphql_client.execute(op)
+            let subscription = try graphql_client.execute(sub)
+            assert invalid is .Err(.InvalidRequest { .. }) && subscription is .Err(.UnsupportedOperation)
+            assert rejected is .Err(.Transport(.Rejected { reason: .Configuration, .. }))
+        }
+        provide { graphql_client_http.Adapter(.{ endpoint: ENDPOINT, method: .Get }) } {
+            let denied = try graphql_client.execute(op)
+            assert denied is .Err(.Transport(.Rejected { reason: .Bindings, .. }))
+        }
+        assert http.ClientStubCtrl.request_count() == 0 && read_count(sub.reader()) == 0
+    }
+}
+
+test "HTTP consumer redirect unavailable service and timed out write never replay" {
+    let op = sample_operation("42", 3)?
+    let mutation = probe(.{ kind: .Mutation, name: "Write", document: "mutation Write { write }" })?
+    let redirect = scripted(307, SUCCESS)?
+    let down = http.ClientStubConfig { default_reply: .Some(.Err { kind: .Connect { detail: "down" } }) }
+    let timed = http.ClientStubConfig { default_reply: .Some(.Err { kind: .Timeout { phase: .Total } }) }
+    for (i, stub) in [(0u64, move redirect), (1u64, move down), (2u64, move timed)] {
+        provide { http.Client.Stub(stub.clone()), graphql_client_http.Adapter(.{ endpoint: ENDPOINT }) } {
+            if i == 2 {
+                let result = try graphql_client.execute(mutation)
+                assert result is .Err(.Transport(.Timeout)) && read_count(mutation.reader()) == 0
+            } else {
+                let result = try graphql_client.execute(op)
+                if i == 0 { assert result is .Err(.Transport(.Rejected { status: .Some(307), .. })) }
+                else { assert result is .Err(.Transport(.Unavailable)) }
+            }
+            assert http.ClientStubCtrl.request_count() == 1 && http.ClientStubCtrl.open_body_count() == 0
+        }
+    }
+}

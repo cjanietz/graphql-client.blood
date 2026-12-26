@@ -13,6 +13,9 @@ from consumers import verify_consumers
 from dsl import verify_dsl
 from dsl_generation import verify_dsl_generation
 from example_generation import generate_examples
+from http_checks import verify_adapter, verify_offline
+from http_loopback import verify_faults, verify_loopback
+from http_server import acquire_http_server
 from interop import stage_server, verify_server
 from operations import verify_operations
 from profile import verify_profile
@@ -42,6 +45,7 @@ def acquire(work):
     fetch_locked(dest, "workspace")
     cache_packages(dest, ROOT / ".blood/pkgs")
     stage_server(work / "fetch-server", fetch=True)
+    acquire_http_server(work / "fetch-http-server")
 
 
 def verify(work):
@@ -56,6 +60,9 @@ def verify(work):
         verify_types(work / "typechecks")
         for mode in ("debug", "release"):
             required_suite(workspace, "Runtime", mode, "graphql_client.runtime ", 30)
+    for mode in ("debug", "release"):
+        with stage(f"HTTP adapter {mode}"):
+            verify_adapter(workspace, mode)
     with stage("DSL composition"):
         verify_dsl(work / "dsl", workspace)
     with stage("Schema-only generation and DSL Git consumer"):
@@ -77,12 +84,20 @@ def verify(work):
             request = verify_profile(work / mode / "profile", mode)
         with stage(f"Server {mode}"):
             verify_server(work / mode / "server", mode, request)
+        offline = {}
         for name in CONSUMERS:
             with stage(f"{name} consumer {mode}"):
                 observed = verify_runtime_consumer(work / mode / name, name, mode, generated)
             with stage(f"{name} server and reply {mode}"):
                 round_trip(work / mode / f"{name}-server", mode, name, observed)
-    with stage("Git consumers"):
+            with stage(f"HTTP offline {name} {mode}"):
+                proofs = verify_offline(work / mode / f"http-{name}", name, mode, generated)
+                offline.update({(name, via): proof for via, proof in proofs.items()})
+        with stage(f"HTTP loopback {mode}"):
+            client = verify_loopback(work / mode / "http-live", mode, generated, offline)
+        with stage(f"HTTP fault peers {mode}"):
+            verify_faults(client, mode)
+    with stage("Git consumers including HTTP"):
         verify_consumers(work / "consumers", generated=generated)
 
 

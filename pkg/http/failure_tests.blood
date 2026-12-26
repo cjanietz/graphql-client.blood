@@ -1,0 +1,148 @@
+namespace graphql_client_http
+
+priv fn safe<T>(outcome: Result<T, graphql_client.Error>, category: str) needs { std.test.Asserts } {
+    let .Err(error) = outcome else { assert false; return }
+    let text = std.text.show(error)
+    assert text.contains(category)
+    for value in ["secret-", "https://", "Bearer", "Authorization", "X-Request", "Cookie", "first second"] {
+        assert !text.contains(value)
+    }
+}
+
+test "HTTP adapter distinguishes provider cancellation during open or read from a broken read" {
+    let op = counted(save())?
+    let headers = http.ClientHeaders.new()
+    headers.append("Content-Type", MODERN)?
+    let cases: Vec<(http.StubReply, graphql_client.TransportError)> = [
+        (.Err { kind: .Cancelled }, .Cancelled),
+        (.BodyErr { prefix: std.bytes.of_str("{\"data\":"), headers: headers.clone(), kind: .Cancelled }, .Cancelled),
+        (.BodyErr { prefix: std.bytes.of_str(SUCCESS), headers: headers.clone(),
+                    kind: .BodyRead { detail: "secret-detail" } }, .Unavailable),
+        (.BodyErr { prefix: std.bytes.of_str("{"), headers: headers.clone(), kind: .Timeout { phase: .Idle } }, .Timeout)
+    ]
+    for (reply, expected) in cases {
+        let config = http.ClientStubConfig { chunk_size: 1, default_reply: .Some(reply.clone()) }
+        provide { http.Client.Stub(move config), Adapter(endpoint()) } {
+            let result = try graphql_client.execute(op)
+            assert result is .Err(.Transport(error)) && error == expected && calls(op.reader()) == 0
+            safe(result, "transport")
+            let _ = one_request()
+        }
+    }
+}
+
+test "HTTP adapter reports refused destinations DNS TLS and connection failures without fallback" {
+    let op = counted(lookup())?
+    let failures: Vec<http.RequestError> = [
+        .Insecure, .Connect { detail: "private address secret-detail" },
+        .Dns { host: "secret-host", detail: "secret-detail" }, .Tls { kind: .BadCert, detail: "secret-detail" },
+        .Transport { detail: "secret-detail" }
+    ]
+    for kind in failures {
+        let config = http.ClientStubConfig { default_reply: .Some(.Err { kind: kind.clone() }) }
+        provide { http.Client.Stub(move config), Adapter(.{ endpoint: "http://secret-host/g" }) } {
+            let result = try graphql_client.execute(op)
+            assert result is .Err(.Transport(.Unavailable)) && calls(op.reader()) == 0
+            safe(result, "Unavailable")
+            assert one_request().url == "http://secret-host/g"
+        }
+    }
+    let defaults = http.ClientFetchConfig.default()
+    assert !defaults.allow_http && !defaults.allow_private_ips
+}
+
+test "HTTP adapter releases each body and can reuse the same provider after failures" {
+    let op = counted(.{ limits: .{ reply_bytes: SUCCESS.len() }, ..lookup() })?
+    let headers = http.ClientHeaders.new()
+    headers.append("Content-Type", MODERN)?
+    let ok = http.StubReply.Ok { status: 200, headers: headers.clone(), body: std.bytes.of_str(SUCCESS) }
+    let replies: Vec<http.StubReply> = [
+        .Ok { status: 502, body: std.bytes.of_str("secret-body") },
+        .BodyErr { prefix: std.bytes.of_str("{"), kind: .BodyRead { detail: "secret-message" } },
+        .BodyErr { prefix: std.bytes.of_str("{"), kind: .Cancelled },
+        .Ok { status: 200, headers: headers.clone(), body: std.bytes.of_str("$SUCCESS ") },
+        .Ok { status: 200, headers: headers.clone(), body: std.bytes.of_str("{") }
+    ]
+    provide { http.Client.Stub(.{ chunk_size: 1 }), Adapter(endpoint()) } {
+        for i in 0..replies.len() {
+            http.ClientStubCtrl.set_default_reply(.Some(replies[i].clone()))
+            let result = try graphql_client.execute(op)
+            if i == 0 { assert result is .Err(.Transport(.Rejected { reason: .Representation, .. })) }
+            if i == 1 { assert result is .Err(.Transport(.Unavailable)) }
+            if i == 2 { assert result is .Err(.Transport(.Cancelled)) }
+            if i == 3 { assert result is .Err(.Limit(.ReplyBytes)) }
+            if i == 4 { assert result is .Err(.Protocol { reason: .Json, .. }) }
+            assert http.ClientStubCtrl.open_body_count() == 0 && calls(op.reader()) == i
+            http.ClientStubCtrl.set_default_reply(.Some(ok.clone()))
+            let good = graphql_client.execute(op)?
+            assert good.data is .Value(1) && http.ClientStubCtrl.open_body_count() == 0
+            assert http.ClientStubCtrl.request_count() == (i + 1) * 2 && calls(op.reader()) == i + 1
+        }
+    }
+}
+
+test "HTTP adapter scopes credentials and never follows a redirect or retries a transient response" {
+    let vars = std.json.Value.parse("{\"id\":\"secret-variable\"}")?
+    let ext = std.json.Value.parse("{\"v\":\"secret-extension\"}")?
+    let op = counted(.{ variables: move vars, extensions: .Some(move ext),
+                        document: "query Lookup { user { name } } # secret-document", ..lookup() })?
+    for suffix in ["a", "b"] {
+        let token = "secret-token-$suffix"
+        let url = "https://secret-host/secret-url-$suffix"
+        let id = "secret-id-$suffix"
+        let options = Options { endpoint: url.clone(), headers: [
+            .{ name: "X-Request-Id", value: id.clone() }, .{ name: "X-App", value: "secret-header" }
+        ] }
+        let reply = response(307, MODERN, "secret-body")?
+        reply.headers.append("Location", "https://example.test/secret-next")?
+        reply.headers.append("X-Request-Id", "secret-reply-id")?
+        provide { http.Client.Stub(stub(move reply)), http.Client.Bearer(token.clone()), Adapter(move options) } {
+            let out = try graphql_client.execute(op)
+            assert out is .Err(.Transport(.Rejected { reason: .Status, status: .Some(307) }))
+            safe(out, "307")
+            let seen = one_request()
+            assert seen.headers.get_all("Authorization") == ["Bearer $token"]
+            assert seen.headers.get_all("X-Request-Id") == [id.clone()] && seen.headers.get_all("Accept") == [ACCEPT]
+            assert seen.url == url && seen.body is .Json { data } && data == op.request().body()
+            assert !op.request().body().contains("secret-token") && !op.request().body().contains("secret-host")
+        }
+    }
+    provide { http.Client.Stub(stub(response(503, MODERN, ERROR_BODY)?)), Adapter(endpoint()) } {
+        let result = graphql_client.execute(op)?
+        assert result.data is .Absent && result.meta.status == .Some(503)
+        let _ = one_request()
+    }
+    assert calls(op.reader()) == 0
+}
+
+priv fn sensitive_options() -> Options {
+    .{ method: .Get, allow_get_bindings: true, endpoint: "https://secret-host/g" }
+}
+
+test "HTTP adapter redacts GET bindings received metadata and server messages on every failure" {
+    let vars = std.json.Value.parse("{\"id\":\"secret-variable\"}")?
+    let ext = std.json.Value.parse("{\"trace\":\"secret-extension\"}")?
+    let req = graphql_client.encode_request(.{ name: "Profile", variables: move vars, extensions: .Some(move ext),
+        document: "query Profile { user { label: nickname posts { title } } } # secret-document" })?
+    let op: graphql_client.Operation<(Option<str>, Vec<str>), Root> =
+        graphql_client.operation(move req, Root { calls: std.sync.Atomic.new(0u64) })
+    for (code, body, category) in [(401u16, ERROR_BODY, "401"), (200u16, "secret-body", "protocol"),
+                                   (200u16, payload("42"), "model")] {
+        let reply = response(code, LEGACY, body)?
+        reply.headers.append("X-Request-Id", "secret-id")?
+        reply.headers.append("Set-Cookie", "secret-cookie")?
+        provide { http.Client.Stub(stub(move reply)), http.Client.Bearer("secret-token"), Adapter(sensitive_options()) } {
+            let out = try graphql_client.execute(op)
+            safe(out, category)
+            let seen = one_request()
+            assert seen.url.contains("secret-variable") && seen.url.contains("secret-extension")
+            assert !seen.url.contains("secret-token")
+        }
+    }
+    let config = http.ClientStubConfig { default_reply: .Some(.Err { kind: .Timeout { phase: .Total } }) }
+    provide { http.Client.Stub(move config), http.Client.Bearer("secret-token"), Adapter(sensitive_options()) } {
+        safe(try graphql_client.execute(op), "Timeout")
+        let _ = one_request()
+    }
+    assert root_calls(op.reader()) == 1
+}

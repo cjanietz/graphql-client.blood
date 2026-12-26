@@ -1,0 +1,31 @@
+namespace sample
+
+// Reconstruct the observed fields from the actual record or tuple, without
+// sharing the response fixture or any of the generated readers.
+priv fn observed_user(name: str, label: Option<str>, titles: Vec<str>) -> str {
+    let posts = "["
+    for i in 0..titles.len() {
+        if i > 0 { posts.push(",") }
+        posts.push("{\"title\":${std.json.encode(titles[i])}}")
+    }
+    posts.push("]")
+    let alias = if label is .Some(value) { std.json.encode(value) } else { "null" }
+    "{\"name\":${std.json.encode(name)},\"label\":$alias,\"posts\":$posts}"
+}
+
+struct Probe { count: std.sync.Atomic<u64> }
+
+impl graphql_client.Reader<u64> for Probe {
+    fn read(reader: Self, data: std.json.Value) -> u64 fails { graphql_client.DecodeError } {
+        let _ = reader.count.fetch_add(1, .Relaxed)
+        data.len()
+    }
+}
+
+fn read_count(reader: Probe) -> u64 { reader.count.load(.Relaxed) }
+
+fn probe(move parts: graphql_client.RequestParts) -> graphql_client.Operation<u64, Probe>
+        fails { graphql_client.Error } {
+    let req = graphql_client.encode_request(move parts)?
+    graphql_client.operation(move req, Probe { count: std.sync.Atomic.new(0u64) })
+}

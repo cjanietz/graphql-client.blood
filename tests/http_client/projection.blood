@@ -1,0 +1,6 @@
+namespace sample
+
+priv fn observed(data: Option<(str, Option<str>, Vec<str>)>) -> str {
+    let .Some((name, label, titles)) = data else { return "null" }
+    observed_user(name, label, titles)
+}
