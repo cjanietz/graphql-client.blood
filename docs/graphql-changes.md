@@ -1,6 +1,6 @@
 # Shared GraphQL library changes and server compatibility
 
-[Current dependency and APIs](../PLAN.md#graphql-dependency-readiness) · [Client milestones](../PLAN.md#implementation-sequence) · [Server differences](#regression-cases)
+[Client design](client-design.md) · [Release scope](releases/0.1.0.md#what-ships) · [Server differences](#regression-cases)
 
 **Delivered in [graphql.blood at `f5f2c9b`](https://github.com/cjanietz/graphql.blood/blob/f5f2c9b95fd5315c3f3ade92e078b600c3786c38/docs/api.md).** The client can use the public source, printer, schema, validation, analysis and saved introspection APIs today. Sections 1–4 preserve the original design rationale and sketches. Use the linked public API for signatures. Server adoption is independent of the client release.
 
