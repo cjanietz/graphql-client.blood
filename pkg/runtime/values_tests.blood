@@ -1,0 +1,26 @@
+namespace graphql_client
+
+test "runtime value states stay independent" {
+    let absent: Payload<str> = .Absent
+    let root: Payload<str> = .Null
+    let empty: Payload<Option<str>> = .Value(.None)
+    assert absent is .Absent && root is .Null && empty is .Value(.None)
+    let selected: Presence<Option<str>> = .Present(.None)
+    let skipped: Presence<Option<str>> = .Skipped
+    assert selected is .Present(.None) && skipped is .Skipped
+    let inputs: Vec<Input<bool>> = [.Omit, .Null, .Value(false)]
+    assert inputs[0] is .Omit && inputs[1] is .Null && inputs[2] is .Value(false)
+    let flags: Vec<Defaulted<bool>> = [.Omit, .Value(false)]
+    assert flags[0] is .Omit && flags[1] is .Value(false)
+}
+
+test "runtime diagnostics distinguish keys from zero-based indexes" {
+    let response: Response<str> = .{ data: .Absent, errors: [
+        GraphQLError { message: "no data", path: [.Key("0"), .Index(0)] }
+    ] }
+    let path = response.errors[0].path
+    assert path[0] is .Key("0") && path[1] is .Index(0) && path[0] != path[1]
+    let limits = Limits {}
+    assert limits.request_bytes == 1048576 && limits.reply_bytes == 8388608
+    assert limits.depth == 64 && limits.reply_values == 250000 && limits.errors == 100
+}

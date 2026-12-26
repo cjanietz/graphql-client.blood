@@ -1,0 +1,42 @@
+namespace graphql_client
+
+test "runtime input helpers preserve supplied values and omissions" {
+    let patch = std.json.object()
+    let server_default: Defaulted<bool> = .Omit
+    let disabled: Defaulted<bool> = .Value(false)
+    let nick: Input<str> = .Null
+    let empty: Input<str> = .Value("")
+    let missing: Input<str> = .Omit
+    let zero: Input<i32> = .Value(0)
+    put_defaulted(mut patch, "notify", server_default) { v => std.json.Value.Bool { value: v } }?
+    put_defaulted(mut patch, "active", disabled) { v => std.json.Value.Bool { value: v } }?
+    put_input(mut patch, "nickname", nick) { v => std.json.Value.Str { value: v.clone() } }
+    put_input(mut patch, "description", empty) { v => std.json.Value.Str { value: v.clone() } }
+    put_input(mut patch, "count", zero) { v => std.json.Value.from_i64(v.to_i64()) }
+    put_member(mut patch, "tags", std.json.Value.parse("[]")?)
+    put_member(mut patch, "roles", std.json.Value.parse("[\"a\",null,\"b\"]")?)
+    let vars = std.json.object()
+    put_input(mut vars, "unused", missing) { v => std.json.Value.Str { value: v.clone() } }
+    put_member(mut vars, "patch", patch.finish())
+    let actual = vars.finish()
+    let expected = std.json.Value.parse("{\"patch\":{\"active\":false,\"nickname\":null,\"description\":\"\",\"count\":0,\"tags\":[],\"roles\":[\"a\",null,\"b\"]}}")?
+    assert actual == expected
+}
+
+test "runtime absent and null bindings bypass codecs and defaulted values cannot encode null" {
+    let calls = 0u64
+    let vars = std.json.object()
+    let omitted: Input<str> = .Omit
+    let explicit: Input<str> = .Null
+    let defaulted: Defaulted<bool> = .Omit
+    let supplied: Defaulted<bool> = .Value(false)
+    put_input(mut vars, "missing", omitted) { _ => calls += 1; std.json.Value.Null }
+    put_input(mut vars, "present", explicit) { _ => calls += 1; std.json.Value.Null }
+    put_defaulted(mut vars, "default", defaulted) { _ => calls += 1; std.json.Value.Null }?
+    assert calls == 0
+    let bad = try put_defaulted(mut vars, "flag", supplied) { _ => calls += 1; std.json.Value.Null }
+    assert calls == 1 && bad is .Err(.InvalidRequest { reason: .UnexpectedNull, path }) && path == [.Key("flag")]
+    let request = encode_request(.{ variables: vars.finish(), ..parts() })?
+    let body = std.json.Value.parse(request.body())?
+    assert body.get("variables")? == std.json.Value.parse("{\"present\":null}")?
+}

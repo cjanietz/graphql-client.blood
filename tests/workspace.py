@@ -1,5 +1,6 @@
 """Verify the workspace graph without relocking the contributor's checkout."""
 
+import re
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,18 +17,33 @@ MEMBERS = {
 }
 
 
-# The Git snapshot and the disposable compiler workspace use exactly these files.
-WORKSPACE_FILES = ["workspace.blood", "package.lock"] + [
-    f"{member}/{name}" for member, _ in MEMBERS.values() for name in ("package.blood", "lib.blood")
-]
+def workspace_files(root):
+    """Only direct Blood sources of declared members enter either snapshot."""
+    files = ["workspace.blood", "package.lock"]
+    for member, _ in MEMBERS.values():
+        sources = sorted(p.name for p in (root / member).iterdir()
+                         if re.fullmatch(r"[a-z][a-z0-9_]*\.blood", p.name))
+        require("package.blood" in sources, f"Missing manifest for {member}")
+        files.extend(f"{member}/{name}" for name in sources)
+    return files
 
 
-def copy_workspace(dest):
-    for name in WORKSPACE_FILES:
+WORKSPACE_FILES = workspace_files(ROOT)
+
+
+def copy_workspace(dest, files=WORKSPACE_FILES):
+    for name in files:
         src, target = ROOT / name, dest / name
-        require(src.resolve() == src, f"Workspace file must not be a symlink: {name}")
+        require(src.is_file() and src.resolve() == src, f"Expected a regular workspace file: {name}")
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, target)
+
+
+def runtime_workspace(dest):
+    """A two-member workspace without an external dependency, fixture or grant."""
+    copy_workspace(dest, [name for name in WORKSPACE_FILES if name.startswith("pkg/runtime/")])
+    (dest / "workspace.blood").write_text('Workspace { members: ["pkg/runtime", "sample"] }\n')
+    return dest / "sample"
 
 
 def check_graphql_pin(lock):

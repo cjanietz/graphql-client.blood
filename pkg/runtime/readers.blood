@@ -1,0 +1,131 @@
+namespace graphql_client
+
+/// Build a type mismatch for a custom scalar or object reader.
+pub fn mismatch(expected: str, actual: std.json.Value) -> DecodeError {
+    .{ expected: expected.clone(), actual: .Some(actual.kind()) }
+}
+
+// Paths are built only on failure, from the failing leaf back to the root.
+// Index zero is always a valid insertion point, including in an empty vector.
+priv fn located(move error: DecodeError, move segment: PathSegment) -> DecodeError {
+    error.path.insert(0, move segment) ?? ()
+    move error
+}
+
+/// Read a selected member by response name. Missing and null are different.
+pub fn field<T, R: Reader<T>>(data: std.json.Value, key: str, reader: R) -> T fails { DecodeError } {
+    if !data.is_object() { fail mismatch("Object!", data) }
+    let .Some(value) = data.get_view(key) else {
+        fail DecodeError { path: [.Key(key.clone())], expected: reader.expected(), actual: .None }
+    }
+    let result = try reader.read(value)
+    match move result {
+        .Ok(v) => move v,
+        .Err(e) => fail located(move e, .Key(key.clone()))
+    }
+}
+
+/// A false condition never looks up the member or invokes its reader.
+pub fn conditional<T, R: Reader<T>>(data: std.json.Value, key: str, included: bool, reader: R)
+    -> Presence<T> fails { DecodeError } {
+    if !included { return .Skipped }
+    .Present(field<T, R>(data, key, reader)?)
+}
+
+pub struct Nullable<R> { child: R }
+
+pub fn nullable<R>(move reader: R) -> Nullable<R> { .{ child: move reader } }
+
+impl<T, R: Reader<T>> Reader<Option<T>> for Nullable<R> {
+    fn expected(reader: Self) -> str {
+        let label = reader.child.expected()
+        label.strip_suffix("!") ?? label
+    }
+
+    fn read(reader: Self, data: std.json.Value) -> Option<T> fails { DecodeError } {
+        if data.is_null() { return .None }
+        let result = try reader.child.read(data)
+        match move result {
+            .Ok(v) => .Some(move v),
+            .Err(e) => {
+                if e.path.len() == 0 { e.expected = reader.expected() }
+                fail move e
+            }
+        }
+    }
+}
+
+pub struct ListReader<R> { item: R }
+
+pub fn list<R>(move item: R) -> ListReader<R> { .{ item: move item } }
+
+impl<T, R: Reader<T>> Reader<Vec<T>> for ListReader<R> {
+    fn expected(reader: Self) -> str { "[${reader.item.expected()}]!" }
+
+    fn read(reader: Self, data: std.json.Value) -> Vec<T> fails { DecodeError } {
+        let .List { items } = data else { fail mismatch(reader.expected(), data) }
+        let out: Vec<T> = []
+        for i in 0..items.len() {
+            let result = try reader.item.read(items.get(i))
+            match move result {
+                .Ok(value) => out.push(move value),
+                .Err(e) => fail located(move e, .Index(i))
+            }
+        }
+        out
+    }
+}
+
+pub struct StringReader {}
+pub struct IdReader {}
+pub struct BooleanReader {}
+pub struct IntReader {}
+pub struct FloatReader {}
+
+impl Reader<str> for StringReader {
+    fn expected(reader: Self) -> str { "String!" }
+    fn read(reader: Self, data: std.json.Value) -> str fails { DecodeError } {
+        let .Some(value) = data.as_str() else { fail mismatch(reader.expected(), data) }
+        value
+    }
+}
+
+impl Reader<str> for IdReader {
+    fn expected(reader: Self) -> str { "ID!" }
+    fn read(reader: Self, data: std.json.Value) -> str fails { DecodeError } {
+        let .Some(value) = data.as_str() else { fail mismatch(reader.expected(), data) }
+        value
+    }
+}
+
+impl Reader<bool> for BooleanReader {
+    fn expected(reader: Self) -> str { "Boolean!" }
+    fn read(reader: Self, data: std.json.Value) -> bool fails { DecodeError } {
+        let .Some(value) = data.as_bool() else { fail mismatch(reader.expected(), data) }
+        value
+    }
+}
+
+impl Reader<i32> for IntReader {
+    fn expected(reader: Self) -> str { "Int!" }
+    fn read(reader: Self, data: std.json.Value) -> i32 fails { DecodeError } {
+        if data.as_i64() is .Some(n) && n >= -2147483648i64 && n <= 2147483647i64 {
+            return n.to_i32()
+        }
+        fail mismatch(reader.expected(), data)
+    }
+}
+
+impl Reader<f64> for FloatReader {
+    fn expected(reader: Self) -> str { "Float!" }
+    fn read(reader: Self, data: std.json.Value) -> f64 fails { DecodeError } {
+        let .Some(value) = data.as_f64() else { fail mismatch(reader.expected(), data) }
+        value
+    }
+}
+
+/// Lend the decoded result only on complete success. Never consume a rejected response.
+pub fn require_data<T>(response: Response<T>) -> view T fails { Error } {
+    if response.errors.len() == 0 && response.data is .Value(value) { return value }
+    fail .Policy
+}

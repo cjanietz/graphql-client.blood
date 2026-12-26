@@ -1,0 +1,88 @@
+namespace graphql_client
+
+@derive(Copy, Eq, Show)
+pub enum Limit { RequestBytes, ReplyBytes, Depth, ReplyValues, Errors }
+
+@derive(Copy, Eq, Show)
+pub enum RequestProblem {
+    BlankDocument, OperationName, VariableName, ObjectRequired, DuplicateKey,
+    InvalidObject, InvalidNumber, UnexpectedNull, UnsupportedDepth
+}
+
+@derive(Copy, Eq, Show)
+pub enum ProtocolProblem {
+    Utf8, Json, DuplicateKey, Envelope, Data, Errors, Message, Locations, Path, Extensions
+}
+
+@derive(Copy, Eq, Show)
+pub enum TransportError { Cancelled, Timeout, Unavailable, Exhausted }
+
+/// None signals a missing response key. An explicit JSON null is Some(.Null).
+pub struct DecodeError {
+    path: Vec<PathSegment> = []
+    expected: str
+    actual: Option<std.json.Kind>
+}
+
+/// The envelope was valid, so the caller still has the server's diagnostics.
+pub struct ModelFailure {
+    operation: str
+    detail: DecodeError
+    errors: Vec<GraphQLError>
+    extensions: Option<std.json.Value>
+    meta: ResponseMeta
+}
+
+pub enum Error {
+    InvalidRequest { reason: RequestProblem, path: Vec<PathSegment> },
+    UnsupportedOperation,
+    Limit(Limit),
+    Transport(TransportError),
+    Protocol { reason: ProtocolProblem, at: Option<u64>, path: Vec<PathSegment> },
+    Model(ModelFailure),
+    Policy
+}
+
+// Render selected response keys and indexes only. Never copy a transport
+// message, a server message, a JSON value, or a request body into diagnostics.
+priv fn show_path(path: Vec<PathSegment>, mut s: str) {
+    for i in 0..path.len() {
+        match path[i] {
+            .Key(key) => {
+                if i > 0 { s.push(".") }
+                s.push(if valid_name(key) { key } else { "<key>" })
+            },
+            .Index(index) => s.push("[$index]")
+        }
+    }
+}
+
+impl std.Show for DecodeError {
+    fn show(x: Self, mut s: str) {
+        if x.path.len() > 0 { show_path(x.path, mut s); s.push(" ") }
+        s.push("expected ${x.expected}, found ")
+        if x.actual is .Some(kind) { s.push("$kind") }
+        else { s.push("missing key") }
+    }
+}
+
+impl std.Show for Error {
+    fn show(x: Self, mut s: str) {
+        match x {
+            .InvalidRequest { reason, path } => {
+                s.push("GraphQL request $reason")
+                if path.len() > 0 { s.push(" at "); show_path(path, mut s) }
+            },
+            .UnsupportedOperation => s.push("GraphQL unsupported operation"),
+            .Limit(budget) => s.push("GraphQL limit $budget"),
+            .Transport(reason) => s.push("GraphQL transport $reason"),
+            .Protocol { reason, at, path } => {
+                s.push("GraphQL protocol $reason")
+                if at is .Some(offset) { s.push(" at byte $offset") }
+                if path.len() > 0 { s.push(" at "); show_path(path, mut s) }
+            },
+            .Model(failure) => s.push("GraphQL model ${failure.operation} ${failure.detail}"),
+            .Policy => s.push("GraphQL policy requires complete data")
+        }
+    }
+}

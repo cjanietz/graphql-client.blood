@@ -1,0 +1,130 @@
+namespace graphql_client
+
+priv struct CountReader { reads: std.sync.Atomic<u64> }
+
+impl Reader<u64> for CountReader {
+    fn read(reader: Self, data: std.json.Value) -> u64 fails { DecodeError } {
+        let _ = reader.reads.fetch_add(1, .Relaxed)
+        data.len()
+    }
+}
+
+priv fn counted(move source: RequestParts) -> Operation<u64, CountReader> fails { Error } {
+    let req = encode_request(move source)?
+    operation(move req, CountReader { reads: std.sync.Atomic.new(0u64) })
+}
+
+priv fn call_count(reader: CountReader) -> u64 { reader.reads.load(.Relaxed) }
+
+test "runtime reply budgets stop the reader at the first excess" {
+    let text = "{\"data\":{\"ignored\":[false,\"λ\"]},\"extensions\":{\"x\":[{\"v\":null}]},\"errors\":[{\"message\":\"a\"}]}"
+    let limits = Limits { reply_bytes: text.len(), depth: 4, reply_values: 12, errors: 1 }
+    let op = counted(.{ limits, ..parts() })?
+    let response = decode_response(op, RawReply.json(text))?
+    assert response.data is .Value(1) && call_count(op.reader()) == 1
+    for (small, which) in [
+        (Limits { reply_bytes: text.len() - 1, ..limits }, Limit.ReplyBytes),
+        (Limits { depth: 3, ..limits }, Limit.Depth),
+        (Limits { reply_values: 11, ..limits }, Limit.ReplyValues),
+        (Limits { errors: 0, ..limits }, Limit.Errors)
+    ] {
+        let blocked = counted(.{ limits: small, ..parts() })?
+        let out = try decode_response(blocked, RawReply.json(text))
+        assert out is .Err(.Limit(actual)) && actual == which
+        assert call_count(blocked.reader()) == 0
+    }
+}
+
+priv fn reject_reply(text: str, reason: ProtocolProblem, path: Vec<PathSegment>)
+    needs { std.test.Asserts } fails { Error } {
+    let op = counted(parts())?
+    let out = try decode_response(op, RawReply.json(text))
+    assert out is .Err(.Protocol { reason: got, path: where_at, .. }) && got == reason && where_at == path
+    assert call_count(op.reader()) == 0
+}
+
+test "runtime malformed envelopes never invoke the reader" {
+    for s in ["[]", "false", "null", "{}", "{\"extensions\":{}}"] { reject_reply(s, .Envelope, [])? }
+    for s in ["{\"data\":false}", "{\"data\":\"hi\"}", "{\"data\":[]}", "{\"data\":1}"] {
+        reject_reply(s, .Data, [.Key("data")])?
+    }
+    for s in ["{\"data\":{},\"errors\":[]}", "{\"errors\":null}", "{\"errors\":{}}"] {
+        reject_reply(s, .Errors, [.Key("errors")])?
+    }
+    reject_reply("{\"errors\":[4]}", .Errors, [.Key("errors"), .Index(0)])?
+    reject_reply("{\"data\":{},\"extensions\":null}", .Extensions, [.Key("extensions")])?
+    reject_reply("{\"data\":{},\"errors\":[{\"message\":\"a\",\"extensions\":[]}]}", .Extensions,
+                 [.Key("errors"), .Index(0), .Key("extensions")])?
+    reject_reply("{\"data\":{}}{}", .Json, [])?
+    reject_reply("{\"data\":{},\"d\\u0061ta\":null}", .DuplicateKey, [])?
+    let op = counted(parts())?
+    let bad = try decode_response(op, .{ body: [255] })
+    assert bad is .Err(.Protocol { reason: .Utf8, .. }) && call_count(op.reader()) == 0
+}
+
+test "runtime absent null and object data are distinct" {
+    let op = counted(parts())?
+    let absent = decode_response(op, RawReply.json("{\"errors\":[{\"message\":\"invalid\"}]}"))?
+    assert absent.data is .Absent && absent.errors[0].message == "invalid"
+    let root = decode_response(op, RawReply.json("{\"data\":null,\"errors\":[{\"message\":\"failed\"}]}"))?
+    assert root.data is .Null && root.errors[0].message == "failed"
+    let plain = decode_response(op, RawReply.json("{\"data\":null}"))?
+    assert plain.data is .Null && plain.errors.len() == 0 && call_count(op.reader()) == 0
+    let obj = decode_response(op, RawReply.json("{\"data\":{},\"extra\":123}"))?
+    assert obj.data is .Value(0) && obj.meta.status.is_none() && call_count(op.reader()) == 1
+}
+
+priv fn partial(first: bool) -> Response<u64> needs { std.test.Asserts } fails { Error } {
+    let op = counted(parts())?
+    let data = "\"data\":{\"user\":{\"label\":null,\"posts\":[{\"title\":\"ok\"}]}}"
+    let one = "{\"message\":\"no label\",\"path\":[\"user\",\"label\"],\"locations\":[{\"line\":2,\"column\":1},{\"column\":3,\"line\":4}],\"extensions\":{\"a\":[true,null,{\"v\":3}]}}"
+    let two = "{\"message\":\"post\",\"path\":[\"user\",\"posts\",0,\"title\"],\"other\":false}"
+    let issues = "\"errors\":[$one,$two],\"extensions\":{\"id\":\"trace\"}"
+    let body = if first { "{$data,$issues}" } else { "{$issues,$data}" }
+    let raw = RawReply { body: std.bytes.of_str(body), meta: .{
+        status: .Some(400), media_type: .Some("application/graphql-response+json"), correlation_id: .Some("abc")
+    } }
+    let response = decode_response(op, raw)?
+    assert call_count(op.reader()) == 1
+    response
+}
+
+test "runtime ordered errors and extensions survive either member order and local scope" {
+    for first in [true, false] {
+        let out = partial(first)?
+        assert out.data is .Value(1) && out.errors.len() == 2
+        let a = out.errors[0]
+        assert a.message == "no label" && a.path == [.Key("user"), .Key("label")]
+        assert a.locations == [Location { line: 2, column: 1 }, Location { line: 4, column: 3 }]
+        let expected = std.json.Value.parse("{\"a\":[true,null,{\"v\":3}]}")?
+        assert a.extensions is .Some(ext) && ext == expected
+        let b = out.errors[1]
+        assert b.message == "post" && b.path == [.Key("user"), .Key("posts"), .Index(0), .Key("title")]
+        assert b.extensions.is_none() && b.locations.len() == 0
+        assert out.extensions is .Some(top) && top == std.json.Value.parse("{\"id\":\"trace\"}")?
+        assert out.meta.status == .Some(400) && out.meta.media_type == .Some("application/graphql-response+json")
+        assert out.meta.correlation_id == .Some("abc")
+    }
+}
+
+test "runtime bad diagnostics point to their exact envelope member before model reads" {
+    let prefix = "{\"data\":{},\"errors\":[{\"message\":\"good\"},"
+    for entry in ["{}", "{\"message\":null}", "{\"message\":5}"] {
+        reject_reply("$prefix$entry]}", .Message, [.Key("errors"), .Index(1), .Key("message")])?
+    }
+    let msg = "$prefix{\"message\":\"bad\","
+    reject_reply("${msg}\"path\":null}]}", .Path, [.Key("errors"), .Index(1), .Key("path")])?
+    reject_reply("${msg}\"locations\":false}]}", .Locations, [.Key("errors"), .Index(1), .Key("locations")])?
+    for entry in ["null", "true", "-1", "2.5", "1e2", "{}", "[]", "18446744073709551616"] {
+        reject_reply("${msg}\"path\":[\"user\",$entry]}]}", .Path,
+                     [.Key("errors"), .Index(1), .Key("path"), .Index(1)])?
+    }
+    for entry in ["0", "-1", "2.5", "\"1\"", "null"] {
+        reject_reply("${msg}\"locations\":[{\"line\":$entry,\"column\":2}]}]}", .Locations,
+                     [.Key("errors"), .Index(1), .Key("locations"), .Index(0), .Key("line")])?
+    }
+    reject_reply("${msg}\"locations\":[{\"line\":1}]}]}", .Locations,
+                 [.Key("errors"), .Index(1), .Key("locations"), .Index(0), .Key("column")])?
+    reject_reply("${msg}\"locations\":[null]}]}", .Locations,
+                 [.Key("errors"), .Index(1), .Key("locations"), .Index(0)])?
+}

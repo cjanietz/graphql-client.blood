@@ -1,0 +1,137 @@
+namespace graphql_client
+
+/// The producer supplies the final GraphQL document. This package checks the
+/// envelope, not the document's syntax or its relationship to a schema.
+pub struct RequestParts {
+    kind: OperationKind = .Query
+    name: str
+    document: str
+    variables: std.json.Value = empty_variables()
+    extensions: Option<std.json.Value> = .None
+    limits: Limits = .{}
+}
+
+priv fn empty_variables() -> std.json.Value { std.json.object().finish() }
+
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { continue }
+        if i == 0 || c < 48 || c > 57 { return false }
+    }
+    true
+}
+
+priv struct Encoder {
+    limits: Limits
+    body: str = ""
+    path: Vec<PathSegment> = []
+}
+
+priv fn Encoder.write(mut out: Encoder, text: str) fails { Error } {
+    if text.len() > out.limits.request_bytes - out.body.len() { fail .Limit(.RequestBytes) }
+    out.body.push(text)
+}
+
+priv fn Encoder.quote(mut out: Encoder, value: str) fails { Error } {
+    let remaining = out.limits.request_bytes - out.body.len()
+    if value.len() > remaining || std.json.str_encoded_len(value) > remaining {
+        fail .Limit(.RequestBytes)
+    }
+    out.body.push(std.json.encode(value))
+}
+
+priv fn valid_number(text: str) -> bool {
+    try {
+        let number = std.json.decode<std.json.Number>(text)?
+        number.text == text
+    } catch { std.json.Bad { .. } => false }
+}
+
+priv fn Encoder.invalid(out: Encoder, reason: RequestProblem) -> Error {
+    .InvalidRequest { reason, path: out.path.clone() }
+}
+
+// Count the complete request object as depth one. Traverse the DOM by
+// reference so the budget also constrains work on nested inputs.
+priv fn Encoder.value(mut out: Encoder, v: std.json.Value, depth: u64, variables: bool) fails { Error } {
+    if (v.is_object() || v.is_array()) && depth >= out.limits.depth { fail .Limit(.Depth) }
+    match v {
+        .Null => out.write("null")?,
+        .Bool { value } => out.write(if value { "true" } else { "false" })?,
+        .Str { value } => out.quote(value)?,
+        .Number { value } => {
+            if value.text.len() > out.limits.request_bytes - out.body.len() { fail .Limit(.RequestBytes) }
+            if !valid_number(value.text) { fail out.invalid(.InvalidNumber) }
+            out.write(value.text)?
+        },
+        .List { items } => {
+            out.write("[")?
+            for i in 0..items.len() {
+                if i > 0 { out.write(",")? }
+                out.path.push(.Index(i))
+                out.value(items.get(i), depth + 1, false)?
+                let _ = out.path.try_pop()
+            }
+            out.write("]")?
+        },
+        .Object { keys, values } => {
+            if keys.len() != values.len() { fail out.invalid(.InvalidObject) }
+            let seen = Map.new<str, bool>()
+            out.write("{")?
+            for i in 0..keys.len() {
+                if i > 0 { out.write(",")? }
+                let key = keys.get(i)
+                out.quote(key)?
+                out.path.push(.Key(key.clone()))
+                if variables && !valid_name(key) { fail out.invalid(.VariableName) }
+                if seen.contains(key) { fail out.invalid(.DuplicateKey) }
+                seen.insert(key.clone(), true)
+                out.write(":")?
+                out.value(values.get(i), depth + 1, false)?
+                let _ = out.path.try_pop()
+            }
+            out.write("}")?
+        }
+    }
+}
+
+priv fn Encoder.members(mut out: Encoder, name: str, fields: std.json.Value) fails { Error } {
+    out.path.push(.Key(name.clone()))
+    if !fields.is_object() { fail out.invalid(.ObjectRequired) }
+    out.value(fields, 1, name == "variables")?
+    let _ = out.path.try_pop()
+}
+
+/// Check and encode once. The request keeps both structured bindings and the
+/// exact UTF-8 envelope available to custom transports.
+pub fn encode_request(move parts: RequestParts) -> Request fails { Error } {
+    if parts.limits.depth > std.json.MAX_DEPTH {
+        fail .InvalidRequest { reason: .UnsupportedDepth, path: [.Key("limits"), .Key("depth")] }
+    }
+    if parts.limits.depth == 0 { fail .Limit(.Depth) }
+    if !valid_name(parts.name) {
+        fail .InvalidRequest { reason: .OperationName, path: [.Key("operationName")] }
+    }
+    if parts.document.trim_view().is_empty() {
+        fail .InvalidRequest { reason: .BlankDocument, path: [.Key("query")] }
+    }
+    let out = Encoder { limits: parts.limits }
+    out.write("{\"operationName\":")?
+    out.quote(parts.name)?
+    out.write(",\"query\":")?
+    out.quote(parts.document)?
+    out.write(",\"variables\":")?
+    out.members("variables", parts.variables)?
+    if parts.extensions is .Some(ext) {
+        out.write(",\"extensions\":")?
+        out.members("extensions", ext)?
+    }
+    out.write("}")?
+    Request {
+        kind: parts.kind, name: move parts.name, document: move parts.document,
+        variables: move parts.variables, extensions: move parts.extensions,
+        limits: parts.limits, body: move out.body
+    }
+}

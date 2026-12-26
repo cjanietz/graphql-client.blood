@@ -1,0 +1,141 @@
+namespace graphql_client
+
+priv fn modification() -> RequestParts {
+    .{ kind: .Mutation, name: "Save", document: "mutation Save { save }" }
+}
+
+test "runtime recording snapshots include every send and belong to one provider" {
+    let first = encode_request(parts())?
+    let second = encode_request(modification())?
+    let script: Vec<Result<RawReply, TransportError>> = [.Ok(RawReply.json("{}")), .Err(.Cancelled)]
+    provide { Recording(move script) } {
+        assert RecordingLog.request_count() == 0
+        let reply = Transport.send(first)?
+        assert reply.body == std.bytes.of_str("{}")
+        let early = RecordingLog.requests()
+        let failure = try Transport.send(second)
+        assert failure is .Err(.Cancelled)
+        let exhausted = try Transport.send(first)
+        let again = try Transport.send(first)
+        assert exhausted is .Err(.Exhausted) && again is .Err(.Exhausted)
+        let log = RecordingLog.requests()
+        assert early.len() == 1 && early[0].name() == "Lookup"
+        assert log.len() == 4 && log[0].body() == first.body() && log[1].name() == "Save"
+        assert log[1].kind() == .Mutation && log[1].body() == second.body()
+        assert log[2].body() == first.body() && log[3].body() == first.body()
+        let _ = log.try_pop()
+        assert RecordingLog.request_count() == 4
+    }
+    provide { Recording([]) } {
+        assert RecordingLog.request_count() == 0 && RecordingLog.requests().len() == 0
+    }
+}
+
+priv fn attempt(move source: RequestParts) -> Response<u64> needs { Transport } fails { Error } {
+    let op = counted(move source)?
+    execute(op)?
+}
+
+test "runtime local errors never reach the provider" {
+    provide { Recording([]) } {
+        let invalid = try attempt(.{ variables: .Null, ..parts() })
+        let limited = try attempt(.{ limits: .{ request_bytes: 1 }, ..parts() })
+        let sub = try attempt(.{ kind: .Subscription, ..parts() })
+        assert invalid is .Err(.InvalidRequest { reason: .ObjectRequired, .. })
+        assert limited is .Err(.Limit(.RequestBytes)) && sub is .Err(.UnsupportedOperation)
+        assert RecordingLog.request_count() == 0
+    }
+}
+
+test "runtime execute sends once for either operation kind and decodes partial data" {
+    for source in [parts(), modification()] {
+        let op = counted(source.clone())?
+        let raw = RawReply.json("{\"data\":{\"ok\":true},\"errors\":[{\"message\":\"a\"}]}")
+        let direct = decode_response(op, raw)?
+        assert call_count(op.reader()) == 1
+        provide { Recording([.Ok(raw.clone())]) } {
+            let response = execute(op)?
+            assert response.data is .Value(1) && direct.data is .Value(1)
+            assert response.errors[0].message == direct.errors[0].message
+            assert call_count(op.reader()) == 2 && RecordingLog.request_count() == 1
+            assert RecordingLog.requests()[0].kind() == source.kind
+        }
+    }
+}
+
+test "runtime malformed replies match standalone failure without another send" {
+    let op = counted(parts())?
+    let raw = RawReply.json("{\"data\":{}}{}")
+    let direct = try decode_response(op, raw)
+    provide { Recording([.Ok(raw.clone())]) } {
+        let received = try execute(op)
+        assert received is .Err(.Protocol { reason: .Json, at, .. }) &&
+               direct is .Err(.Protocol { reason: .Json, at: before, .. }) && at == before
+        assert RecordingLog.request_count() == 1 && call_count(op.reader()) == 0
+    }
+}
+
+test "runtime interrupted mutation has one send no retry and no reads" {
+    for reason in [TransportError.Timeout, TransportError.Cancelled, TransportError.Unavailable] {
+        let op = counted(modification())?
+        provide { Recording([.Err(reason), .Ok(RawReply.json("{\"data\":{}}"))]) } {
+            let result = try execute(op)
+            assert result is .Err(.Transport(got)) && got == reason
+            assert call_count(op.reader()) == 0 && RecordingLog.request_count() == 1
+            assert RecordingLog.requests()[0].kind() == .Mutation
+        }
+    }
+}
+
+priv fn short_lived() -> Response<Option<Vec<str>>> fails { Error } {
+    let op = title_operation()?
+    let raw = RawReply.json("{\"data\":{\"user\":{\"posts\":[{\"title\":\"first\"}]}},\"errors\":[{\"message\":\"partial\"}],\"extensions\":{\"x\":\"ok\"}}")
+    raw.meta.correlation_id = .Some("request-42")
+    provide { Recording([.Ok(move raw)]) } { execute(op)? }
+}
+
+test "runtime results outlive provider request and reply" {
+    let out = short_lived()?
+    assert out.data is .Value(.Some(titles)) && titles == ["first"]
+    assert out.errors[0].message == "partial" && out.meta.correlation_id == .Some("request-42")
+    assert out.extensions is .Some(ext) && ext.get("x")?.as_str() == .Some("ok")
+}
+
+priv layer Interrupted(move token: str): Transport {
+    fn send(request: Request) -> RawReply fails { TransportError } {
+        if token.is_empty() || request.variables().len() == 0 { fail .Unavailable }
+        fail .Timeout
+    }
+}
+
+priv fn safe_failure<T>(result: Result<T, Error>, stage: str) -> str needs { std.test.Asserts } {
+    let .Err(error) = result else { assert false; return "" }
+    let text = std.text.show(error)
+    assert text.contains(stage)
+    for secret in ["secret-binding", "secret-token", "secret-body", "secret-message", "secret-ext", "secret-document"] {
+        assert !text.contains(secret)
+    }
+    text
+}
+
+test "runtime default errors describe the stage without request or reply contents" {
+    let vars = std.json.Value.parse("{\"id\":\"secret-binding\"}")?
+    let source = RequestParts { variables: move vars, document: "query Profile { user { posts { title } } } # secret-document", name: "Profile" }
+    let invalid = try encode_request(.{ extensions: .Some(.Null), ..source.clone() })
+    let _ = safe_failure(invalid, "request")
+    let op: Operation<Option<Vec<str>>, Root> = operation(encode_request(move source)?, Root {})
+    provide { Interrupted("secret-token") } {
+        let failed = try execute(op)
+        assert safe_failure(failed, "transport").contains("Timeout")
+    }
+    let bad = try decode_response(op, RawReply.json("{\"data\":\"secret-body\"}"))
+    assert safe_failure(bad, "protocol").contains("data")
+    let data = "\"data\":{\"user\":{\"posts\":[{\"title\":{\"value\":\"secret-body\"}}]}}"
+    let err = "\"errors\":[{\"message\":\"secret-message\"}],\"extensions\":{\"x\":\"secret-ext\"}"
+    let model = try decode_response(op, RawReply.json("{$data,$err}"))
+    let text = safe_failure(model, "model")
+    assert text.contains("Profile") && text.contains("user.posts[0].title")
+    assert text.contains("String!") && text.contains("Object")
+    let missing = try decode_response(op, RawReply.json("{\"data\":{}}"))
+    assert safe_failure(missing, "model").contains("missing key")
+}

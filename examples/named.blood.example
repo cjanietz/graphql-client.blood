@@ -1,0 +1,71 @@
+namespace sample
+
+// A stand-in for an operation-file emitter. The finalized text belongs to this
+// producer. This package has only the runtime, with no schema or GraphQL parser.
+struct ProfileVariables { id: str, first: i32 }
+struct ProfileData { user: Option<ProfileUser> }
+struct ProfileUser { name: str, label: Option<str>, posts: Vec<ProfilePost> }
+struct ProfilePost { title: str }
+
+struct ProfileReader {}
+struct UserReader {}
+struct PostReader {}
+
+impl graphql_client.Reader<ProfileData> for ProfileReader {
+    fn read(reader: Self, data: std.json.Value) -> ProfileData fails { graphql_client.DecodeError } {
+        .{ user: graphql_client.field(data, "user", graphql_client.nullable(UserReader {}))? }
+    }
+}
+
+impl graphql_client.Reader<ProfileUser> for UserReader {
+    fn expected(reader: Self) -> str { "User!" }
+    fn read(reader: Self, data: std.json.Value) -> ProfileUser fails { graphql_client.DecodeError } {
+        if !data.is_object() { fail graphql_client.mismatch(reader.expected(), data) }
+        .{
+            name: graphql_client.field(data, "name", graphql_client.StringReader {})?,
+            label: graphql_client.field(data, "label", graphql_client.nullable(graphql_client.StringReader {}))?,
+            posts: graphql_client.field(data, "posts", graphql_client.list(PostReader {}))?
+        }
+    }
+}
+
+impl graphql_client.Reader<ProfilePost> for PostReader {
+    fn expected(reader: Self) -> str { "Post!" }
+    fn read(reader: Self, data: std.json.Value) -> ProfilePost fails { graphql_client.DecodeError } {
+        if !data.is_object() { fail graphql_client.mismatch(reader.expected(), data) }
+        .{ title: graphql_client.field(data, "title", graphql_client.StringReader {})? }
+    }
+}
+
+fn profile(variables: ProfileVariables) -> graphql_client.Operation<ProfileData, ProfileReader>
+    fails { graphql_client.Error } {
+    let vars = std.json.object()
+    graphql_client.put_member(mut vars, "id", .Str { value: variables.id.clone() })
+    graphql_client.put_member(mut vars, "first", std.json.Value.from_i64(variables.first.to_i64()))
+    let request = graphql_client.encode_request(.{
+        name: "Profile",
+        document: "query Profile($$id: ID!, $$first: Int!) { user(id: $$id) { name label: nickname posts(first: $$first) { title } } }",
+        variables: vars.finish()
+    })?
+    graphql_client.operation(move request, ProfileReader {})
+}
+
+fn check_ada(data: ProfileData) needs { std.test.Asserts } {
+    let .Some(user) = data.user else { std.test.fail_msg("Expected a user"); return }
+    assert user.name == "Ada" && user.label.is_none()
+    assert user.posts.len() == 1 && user.posts[0].title == "hello"
+}
+
+test "named example execute a prepared Profile" {
+    let op = profile(.{ id: "42", first: 3 })?
+    let reply = graphql_client.RawReply.json("{\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":\"hello\"}]}}}")
+    provide { graphql_client.Recording([.Ok(move reply)]) } {
+        let response = graphql_client.execute(op)?
+        check_ada(graphql_client.require_data(response)?)
+        assert graphql_client.RecordingLog.request_count() == 1
+        let sent = graphql_client.RecordingLog.requests()
+        assert sent[0].name() == "Profile" && sent[0].document().len() == 111
+        assert sent[0].variables().get("id")?.as_str() == .Some("42")
+        assert sent[0].variables().get("first")?.as_i64() == .Some(3)
+    }
+}

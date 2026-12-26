@@ -1,0 +1,104 @@
+namespace sample
+
+// Compiled separately with each producer. Only this fixture host gets test I/O.
+priv fn reference_reply() -> graphql_client.RawReply {
+    graphql_client.RawReply.json("{\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":\"hello\"}]}}}")
+}
+
+test "consumer observed requests and typed success" {
+    provide { std.sys.Host } {
+        for (case_name, id, first) in [
+            ("reference", "42", 3i32), ("quoted", "a\"b", 3i32), ("page", "42", 7i32),
+            ("escaped", "a\"b\\λ", 5i32)
+        ] {
+            let op = sample_operation(id, first)?
+            provide { graphql_client.Recording([.Ok(reference_reply())]) } {
+                let response = graphql_client.execute(op)?
+                check_ada(graphql_client.require_data(response)?)
+                let log = graphql_client.RecordingLog.requests()
+                assert log.len() == 1
+                std.sys.write_text("exchange/$case_name.json", log[0].body())?
+            }
+        }
+    }
+}
+
+test "consumer selected null user and explicit alias" {
+    provide { std.sys.Host } {
+        let op = sample_operation("42", 3)?
+        let none = graphql_client.decode_response(op, graphql_client.RawReply.json("{\"data\":{\"user\":null}}"))?
+        check_null_user(graphql_client.require_data(none)?)
+        let user = "{\"data\":{\"user\":{\"name\":\"Ada\",\"nickname\":\"wrong\",\"label\":\"A\",\"posts\":[]}}}"
+        let some = graphql_client.decode_response(op, graphql_client.RawReply.json(user))?
+        check_label(graphql_client.require_data(some)?)
+    }
+}
+
+test "consumer partial data and GraphQL diagnostics" {
+    provide { std.sys.Host } {
+        let op = sample_operation("42", 3)?
+        let data = "\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":\"hello\"}]}}"
+        let err = "\"errors\":[{\"message\":\"hidden\",\"locations\":[{\"line\":2,\"column\":3}],\"path\":[\"user\",\"label\"],\"extensions\":{\"code\":\"HIDDEN\"}}]"
+        let raw = graphql_client.RawReply.json("{$data,$err,\"extensions\":{\"trace\":7}}")
+        provide { graphql_client.Recording([.Ok(move raw)]) } {
+            let response = graphql_client.execute(op)?
+            let strict = try graphql_client.require_data(response)
+            assert strict is .Err(.Policy)
+            let .Value(model) = response.data else { std.test.fail_msg("Expected partial data"); return }
+            check_ada(model)
+            assert response.errors.len() == 1
+            let e = response.errors[0]
+            assert e.message == "hidden" && e.path == [.Key("user"), .Key("label")]
+            assert e.locations == [graphql_client.Location { line: 2, column: 3 }]
+            assert e.extensions is .Some(ext) && ext.get("code")?.as_str() == .Some("HIDDEN")
+            assert response.extensions is .Some(top) && top.get("trace")?.as_i64() == .Some(7)
+        }
+    }
+}
+
+test "consumer errors only and root null" {
+    provide { std.sys.Host } {
+        let op = sample_operation("42", 3)?
+        let absent = graphql_client.RawReply.json("{\"errors\":[{\"message\":\"invalid\"}]}")
+        let root = graphql_client.RawReply.json("{\"data\":null,\"errors\":[{\"message\":\"failed\"}]}")
+        let a = graphql_client.decode_response(op, absent)?
+        let b = graphql_client.decode_response(op, root)?
+        assert a.data is .Absent && a.errors[0].message == "invalid"
+        assert b.data is .Null && b.errors[0].message == "failed"
+    }
+}
+
+test "consumer missing alias invalid title and malformed envelope" {
+    provide { std.sys.Host } {
+        let op = sample_operation("42", 3)?
+        let missing = "{\"data\":{\"user\":{\"name\":\"Ada\",\"nickname\":\"A\",\"posts\":[]}}}"
+        let no_label = try graphql_client.decode_response(op, graphql_client.RawReply.json(missing))
+        assert no_label is .Err(.Model(m)) && m.operation == "Profile" && m.detail.path == [.Key("user"), .Key("label")] &&
+               m.detail.expected == "String" && m.detail.actual.is_none()
+        let number = "{\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":1}]}}}"
+        let title = try graphql_client.decode_response(op, graphql_client.RawReply.json(number))
+        assert title is .Err(.Model(m)) && m.detail.expected == "String!" && m.detail.actual == .Some(.Number) &&
+               m.detail.path == [.Key("user"), .Key("posts"), .Index(0), .Key("title")]
+        let null_post = "{\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[null]}}}"
+        let item = try graphql_client.decode_response(op, graphql_client.RawReply.json(null_post))
+        assert item is .Err(.Model(m)) && m.detail.expected == "Post!" && m.detail.actual == .Some(.Null) &&
+               m.detail.path == [.Key("user"), .Key("posts"), .Index(0)]
+        let null_list = "{\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":null}}}"
+        let posts = try graphql_client.decode_response(op, graphql_client.RawReply.json(null_list))
+        assert posts is .Err(.Model(m)) && m.detail.expected == "[Post!]!" && m.detail.actual == .Some(.Null) &&
+               m.detail.path == [.Key("user"), .Key("posts")]
+        let broken = try graphql_client.decode_response(op, graphql_client.RawReply.json("{\"data\":"))
+        assert broken is .Err(.Protocol { reason: .Json, .. })
+        let bad = try graphql_client.decode_response(op, graphql_client.RawReply.json("{\"data\":false}"))
+        assert bad is .Err(.Protocol { reason: .Data, path, .. }) && path == [.Key("data")]
+    }
+}
+
+test "returned server reply decodes through the matching reader" {
+    provide { std.sys.Host } {
+        let op = sample_operation("42", 3)?
+        let bytes = std.sys.Fs.read("exchange/response.json")?
+        let response = graphql_client.decode_response(op, .{ body: move bytes })?
+        check_ada(graphql_client.require_data(response)?)
+    }
+}

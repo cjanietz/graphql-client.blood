@@ -1,0 +1,63 @@
+namespace sample
+
+priv fn fixture_schema() -> graphql.schema.Schema
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, InvalidSelection } {
+    let inputs: Vec<graphql.SourceInput> = [
+        .{ name: "root.graphqls", text: std.sys.Fs.read_text("root.graphqls")? },
+        .{ name: "posts.graphqls", text: std.sys.Fs.read_text("posts.graphqls")? }
+    ]
+    let .Ok(sources) = move graphql.load_sources(inputs, graphql.Options {}, 5) else { fail InvalidSelection {} }
+    let .Ok(schema) = move graphql.schema.compile(move sources, graphql.schema.CompileOptions {}) else {
+        fail InvalidSelection {}
+    }
+    move schema
+}
+
+priv fn sample_operation(id: str, first: i32)
+    -> graphql_client.Operation<Option<(str, Option<str>, Vec<str>)>, Key<graphql_client.Nullable<Columns>>>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, InvalidSelection, graphql_client.Error } {
+    let schema = fixture_schema()?
+    project(schema.view(), id) { u =>
+        select3(u.name(), u.nickname("label"), u.posts(first) { p => p.title() })
+    }?
+}
+
+priv fn check_ada(data: Option<(str, Option<str>, Vec<str>)>) needs { std.test.Asserts } {
+    let .Some((name, label, titles)) = data else { std.test.fail_msg("Expected a user"); return }
+    assert name == "Ada" && label.is_none() && titles == ["hello"]
+}
+
+priv fn check_null_user(data: Option<(str, Option<str>, Vec<str>)>) needs { std.test.Asserts } {
+    assert data.is_none()
+}
+
+priv fn check_label(data: Option<(str, Option<str>, Vec<str>)>) needs { std.test.Asserts } {
+    assert data is .Some((_, .Some("A"), titles)) && titles.len() == 0
+}
+
+test "consumer callbacks run once and a different alias drives syntax and decoding" {
+    provide { std.sys.Host } {
+        let users = 0u64
+        let posts = 0u64
+        let op = {
+            let schema = fixture_schema()?
+            let alias = "display"
+            project(schema.view(), "42") { u =>
+                users += 1
+                select3(u.name(), u.nickname(alias), u.posts(3) { p =>
+                    posts += 1
+                    p.title()
+                })
+            }?
+        }
+        assert users == 1 && posts == 1
+        assert op.request().document().contains("display: nickname")
+        let reply = graphql_client.RawReply.json("{\"data\":{\"user\":{\"name\":\"Ada\",\"display\":\"A\",\"posts\":[{\"title\":\"first\"},{\"title\":\"second\"}]}}}")
+        for _ in 0..2 {
+            let response = graphql_client.decode_response(op, reply)?
+            let result = graphql_client.require_data(response)?
+            assert result is .Some(("Ada", .Some("A"), titles)) && titles == ["first", "second"]
+        }
+        assert users == 1 && posts == 1
+    }
+}

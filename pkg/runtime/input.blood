@@ -1,0 +1,34 @@
+namespace graphql_client
+
+/// Insert an owned value without copying its children. The final request encoder
+/// checks all keys and values, including objects supplied by application codecs.
+pub fn put_member(mut object: std.json.ObjectBuilder, key: str, move value: std.json.Value) {
+    object.keys.push(key.clone())
+    object.values.push(move value)
+}
+
+/// Works for either the variables object or a nested input object.
+pub fn put_input<T>(mut object: std.json.ObjectBuilder, key: str, input: Input<T>,
+                    encode: |T| -> std.json.Value fails E) fails E {
+    match input {
+        .Omit => (),
+        .Null => put_member(mut object, key, .Null),
+        .Value(value) => put_member(mut object, key, encode(value)?)
+    }
+}
+
+/// Leave a defaulted non-null input out of the object unless explicitly set.
+pub fn put_defaulted<T>(mut object: std.json.ObjectBuilder, key: str, input: Defaulted<T>,
+                        encode: |T| -> std.json.Value fails E) fails { Error, E } {
+    if input is .Value(value) {
+        let v = encode(value)?
+        if v is .Null { fail .InvalidRequest { reason: .UnexpectedNull, path: [.Key(key.clone())] } }
+        put_member(mut object, key, move v)
+    }
+}
+
+/// Reject non-finite floats before std.json would convert them to a null.
+pub fn float_value(value: f64) -> std.json.Value fails { Error } {
+    if !std.f64.is_finite(value) { fail .InvalidRequest { reason: .InvalidNumber, path: [] } }
+    std.json.Value.from_f64(value)
+}

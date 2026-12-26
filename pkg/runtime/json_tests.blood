@@ -1,0 +1,60 @@
+namespace graphql_client
+
+priv fn json_reply(text: str, limits: Limits) -> std.json.Value fails { Error } {
+    let bytes = std.bytes.of_str(text)
+    parse_reply(bytes[..], limits)?
+}
+
+test "runtime reply preflight rejects malformed bytes and ambiguous objects with offsets" {
+    let bad: Vec<u8> = [123, 34, 255, 34, 125]
+    let utf8 = try parse_reply(bad[..], .{})
+    assert utf8 is .Err(.Protocol { reason: .Utf8, at: .Some(2), .. })
+    let budget = try parse_reply(bad[..], .{ reply_bytes: 4 })
+    assert budget is .Err(.Limit(.ReplyBytes))
+    for input in ["", "  ", "{", "{\"data\":", "{} trailing", "{}\n{}", "{\"x\":1,}",
+                  "{\"data\": [01]}", "\"\\q\"", "\"\\uDFFF\"", "{\"\\uD800\":2}"] {
+        let out = try json_reply(input, .{})
+        assert out is .Err(.Protocol { reason: .Json, at: .Some(pos), .. }) && pos <= input.len()
+    }
+    for input in ["{\"data\":{},\"d\\u0061ta\":null}", "{\"data\":{\"k\":0,\"k\":1}}",
+                  "{\"extensions\":[{\"λ\":2,\"\\u03bb\":3}]}"] {
+        let out = try json_reply(input, .{})
+        assert out is .Err(.Protocol { reason: .DuplicateKey, at: .Some(pos), .. }) && pos > 0
+    }
+    let trailing = try json_reply("{} \n {}", .{})
+    assert trailing is .Err(.Protocol { reason: .Json, at: .Some(5), .. })
+    let good = " {\"a\":{\"k\":true},\"b\":{\"k\":\"\\uD83C\\uDF1F\"}} \t"
+    assert json_reply(good, .{})? == std.json.Value.parse(good)?
+}
+
+priv fn reply_limit(text: str, limits: Limits, expected: Limit) needs { std.test.Asserts } {
+    let out = try json_reply(text, limits)
+    assert out is .Err(.Limit(which)) && which == expected
+}
+
+test "runtime reply limits include unselected fields nested extensions and root errors" {
+    let text = "{\"data\":{\"ignored\":[false,\"λ\"]},\"extensions\":{\"x\":[{\"v\":null}]}}"
+    // root, data, ignored, false, λ, extensions, x, object, null
+    let limits = Limits { reply_bytes: text.len(), depth: 4, reply_values: 9, errors: 0 }
+    assert json_reply(text, limits)?.is_object()
+    reply_limit(text, .{ reply_bytes: text.len() - 1 }, .ReplyBytes)
+    reply_limit(text, .{ depth: 3 }, .Depth)
+    reply_limit(text, .{ reply_values: 8 }, .ReplyValues)
+    reply_limit("{\"data\":{\"unknown\":[{}]}}", .{ depth: 3 }, .Depth)
+    reply_limit(text, .{ reply_bytes: 0 }, .ReplyBytes)
+    reply_limit(text, .{ reply_values: 0 }, .ReplyValues)
+    reply_limit(text, .{ depth: 0 }, .Depth)
+    let errors = "{\"\\u0065rrors\":[{\"message\":\"a\"},{\"message\":\"b\"}]}"
+    assert json_reply(errors, .{ errors: 2 })?.is_object()
+    reply_limit(errors, .{ errors: 1 }, .Errors)
+    reply_limit(errors, .{ errors: 0 }, .Errors)
+    assert json_reply("{\"data\":{\"errors\":[1]}}", .{ errors: 0 })?.is_object()
+}
+
+test "runtime reply depth reaches the supported maximum without truncating" {
+    let nested = "null"
+    for _ in 0..std.json.MAX_DEPTH { nested = "[$nested]" }
+    let limits = Limits { depth: std.json.MAX_DEPTH }
+    assert json_reply(nested, limits)?.is_array()
+    reply_limit("[$nested]", limits, .Depth)
+}

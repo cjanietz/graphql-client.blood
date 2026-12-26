@@ -1,0 +1,24 @@
+namespace graphql_client
+
+/// Transport-owned bytes and optional, explicitly selected reply metadata.
+pub struct RawReply {
+    body: Vec<u8>
+    meta: ResponseMeta = .{}
+}
+
+pub fn RawReply.json(text: str) -> RawReply { .{ body: std.bytes.of_str(text) } }
+
+/// The adapter owns endpoint, authentication, acquisition limits and HTTP policy.
+pub service Transport {
+    fn send(request: Request) -> RawReply fails { TransportError }
+}
+
+/// Send an accepted operation once. Returned GraphQL errors remain response data.
+pub fn execute<T, R: Reader<T>>(op: Operation<T, R>) -> Response<T> needs { Transport } fails { Error } {
+    if op.request.kind == .Subscription { fail .UnsupportedOperation }
+    let outcome = try Transport.send(op.request)
+    match move outcome {
+        .Err(reason) => fail Error.Transport(reason),
+        .Ok(reply) => decode_response(op, reply)?
+    }
+}

@@ -3,11 +3,12 @@
 import argparse
 import os
 import re
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from checks import (GRAPHQL, GRAPHQL_HASH, ROOT, blood_json, offline_lock,
-                    rejected, require, run, test_members)
+                    rejected, require, run, test_members, test_suite)
 from workspace import MEMBERS, WORKSPACE_FILES, copy_workspace
 
 RUNTIME = "graphql_client"
@@ -74,6 +75,16 @@ def install(dest, label, url, revision, env):
     return deps
 
 
+def test_installation(dest, label, env, offline=False):
+    suite = f"{label} offline" if offline else label
+    test_members(dest, suite, {RUNTIME, *CONSUMERS[label]}, env)
+    if label == "runtime":
+        for mode in ("debug", "release"):
+            tests = test_suite(dest, f"{suite} Git examples", mode, "sample.", env=env)
+            require(len(tests) >= 5 and any(t.startswith("sample.named example") for t in tests),
+                    f"{suite} {mode}: missing runtime-only examples")
+
+
 def verify_consumer(dest, label, url, revision, env):
     deps = install(dest, label, url, revision, env)
     with rejected(f"{label}: unexpected package extra"):
@@ -84,11 +95,13 @@ def verify_consumer(dest, label, url, revision, env):
         changed = [dict(d, rev="0" * 40) if d["name"] == RUNTIME else d for d in deps]
         check_deps(label, changed, revision)
 
+    if label == "runtime":
+        for example in ("encoder", "adapter", "named"):
+            shutil.copyfile(ROOT / "examples" / f"{example}.blood.example", dest / f"{example}_tests.blood")
     run(dest, "blood", "check", env=env)
-    members = {RUNTIME, *CONSUMERS[label]}
-    test_members(dest, label, members, env)
+    test_installation(dest, label, env)
     check_deps(label, offline_lock(dest, env), revision)
-    test_members(dest, f"{label} offline", members, env)
+    test_installation(dest, label, env, offline=True)
 
 
 def verify_consumers(work, source=None):

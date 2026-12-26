@@ -1,6 +1,6 @@
 # Client design and acceptance tests
 
-[Implementation plan and example](../PLAN.md) · [Client milestones](../PLAN.md#implementation-sequence) · [Shared GraphQL APIs](../PLAN.md#graphql-dependency-readiness)
+[Runtime guide](../pkg/runtime/README.md) · [Executable reference](../tests/fixtures/profile/README.md) · [Shared GraphQL APIs](graphql-changes.md)
 
 The generator and the DSL share GraphQL rules and a wire contract. Their result types are constructed at different times. The file generator knows every response key when it writes Blood. The DSL knows the types of its selected expressions when Blood compiles the consumer, while aliases, values and some query choices are known only when the program runs.
 
@@ -20,14 +20,15 @@ SDL or saved JSON --> schema index
                   transport reply -->+--> Response<T>
 ```
 
-These proposed contracts show how a concrete reader travels with the request. Error and metadata types are abbreviated.
+M2 implements the execution path below `Operation<T,R>`. Both inputs above it are handwritten examples today. Sections 2–5 describe future generation and network features. These excerpts abbreviate the [public operation](../pkg/runtime/operation.blood), [value types](../pkg/runtime/values.blood) and [transport](../pkg/runtime/transport.blood).
 
 ```blood
 pub trait Reader<T> {
     fn read(reader: Self, data: std.json.Value) -> T fails { DecodeError }
+    fn expected(reader: Self) -> str { "Object!" }
 }
 
-pub struct Operation<T,R> { request: Request, reader: R }
+pub struct Operation<T,R> { priv request: Request, priv reader: R }
 pub enum Payload<T> { Absent, Null, Value(T) }
 pub struct Response<T> {
     data: Payload<T>,
@@ -41,14 +42,14 @@ pub service Transport {
 }
 ```
 
-- `execute<T,R: Reader<T>>(op)` requires `Transport` and returns `Response<T>` or a local failure. Expose lower-level request encoding and reply decoding independently. Applications can use an existing HTTP stack, a direct server bridge or a fixture without changing generated code. A convenience `require_data` can enforce an opt-in strict policy.
-- `Request` owns the operation kind, name, finalized document or approved ID, variables and extensions as JSON objects, and bounded per-call options. The adapter owns the endpoint and credentials. `RawReply` carries response bytes and optional status, media type and allowed metadata. A direct adapter need not invent HTTP headers.
+- `operation(move request, move reader)` combines the checked request and reader. `execute(op)` requires `Transport` and returns `Response<T>` or a local failure. [Standalone encoding](../examples/encoder.blood.example) and `decode_response(op, reply)` work without a transport. `require_data(response)` borrows an error-free value under an opt-in strict policy.
+- `Request` owns the operation kind, name, finalized document, variable object, optional extensions, limits and prepared UTF-8 envelope. Use `op.request().body()` for the bytes as a string. The [adapter](../examples/adapter.blood.example) owns the endpoint and credentials. `RawReply` carries response bytes and optional status, media type and correlation identifier.
 - A typed reader owns its keys, codecs and any resolved inclusion conditions. Walk borrowed JSON values and return owned results. Do not retain views into a discarded response, copy whole subtrees for each field or serialize data again just to decode it.
-- A low-level `raw` request may return `Response<std.json.Value>`. Label it unvalidated and disable optimizations that require knowing the operation kind. Keep it independent of the generator.
+- M2 accepts named queries and mutations. Persisted IDs, subscription delivery and an unvalidated raw API are outside the current execution contract.
 
 ### First integration fixture
 
-For [the split schema and both consumer examples](../PLAN.md#the-user-experience), make this the expected JSON request. Compare the decoded `query` as exact bytes and `variables` by JSON value.
+The [named factory](../examples/named.blood.example) uses the runtime alone. The [typed projection](../examples/projection.blood.example) pairs each selection with an owned reader and uses the pinned GraphQL library to validate and print detached syntax. The [test host](../tests/runtime/host_tests.blood) stages these producers separately, without operation files or expected request data. Each recorded request must match this JSON with exact decoded `query` bytes and typed bindings.
 
 ```json
 {
@@ -64,7 +65,7 @@ The decoded document is 111 UTF-8 bytes with no trailing newline. The current `g
 {"data":{"user":{"name":"Ada","label":null,"posts":[{"title":"hello"}]}}}
 ```
 
-The operation reader should return a `ProfileUser` with a null label and one post. The DSL reader should return `.Some(("Ada", .None, ["hello"]))`. Repeat with `user: null`, a missing `label`, a partial field error and a quoted ID. Use the same response fixtures with a fake transport, `graphql_server.execute` and the HTTP adapter.
+The named reader returns a `ProfileData` containing a present `ProfileUser` with a null label and one post. The projection returns `.Some(("Ada", .None, ["hello"]))`. Both consumers check a null user, missing alias, partial field error, malformed replies and changed variables. The [projection tests](../tests/runtime/projection/cases.blood) also change the alias, release the builder and decode twice without rerunning either callback. The verifier sends each recorded reference request to an isolated server and feeds its actual reply to the corresponding reader.
 
 ### Errors and presence
 

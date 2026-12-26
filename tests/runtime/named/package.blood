@@ -1,0 +1,6 @@
+Package {
+    name: "sample"
+    caps: []
+    test_caps: [.Fs]
+    deps: [Dep { name: "graphql_client", caps: [] }]
+}

@@ -1,0 +1,76 @@
+namespace sample
+
+struct Greeting {}
+impl graphql_client.Reader<str> for Greeting {
+    fn read(reader: Self, data: std.json.Value) -> str fails { graphql_client.DecodeError } {
+        graphql_client.field(data, "greeting", graphql_client.StringReader {})?
+    }
+}
+
+fn greeting() -> graphql_client.Operation<str, Greeting> fails { graphql_client.Error } {
+    let vars = std.json.object()
+    graphql_client.put_member(mut vars, "name", .Str { value: "Ada" })
+    let ext = std.json.object()
+    graphql_client.put_member(mut ext, "trace", .Bool { value: true })
+    let req = graphql_client.encode_request(.{
+        name: "Hello", document: "query Hello($$name: String!) { greeting(name: $$name) }",
+        variables: vars.finish(), extensions: .Some(ext.finish()), limits: .{ reply_bytes: 4096 }
+    })?
+    graphql_client.operation(move req, Greeting {})
+}
+
+// The adapter can use the prepared UTF-8 body or inspect the structured request.
+layer Memory(with_meta: bool): graphql_client.Transport {
+    fn send(request: graphql_client.Request) -> graphql_client.RawReply fails { graphql_client.TransportError } {
+        if request.kind() != .Query || request.name() != "Hello" || request.limits().reply_bytes != 4096 {
+            fail .Unavailable
+        }
+        let .Some(name) = request.variables().get_view("name") else { fail .Unavailable }
+        let .Some(ext) = request.extensions() else { fail .Unavailable }
+        let .Some(trace) = ext.get_view("trace") else { fail .Unavailable }
+        let .Ok(body) = try std.json.Value.parse(request.body()) else { fail .Unavailable }
+        if name.as_str_view() != .Some("Ada") || trace.as_bool() != .Some(true) ||
+           request.document() != "query Hello($$name: String!) { greeting(name: $$name) }" ||
+           body.get_view("variables") != .Some(request.variables()) ||
+           body.get_view("extensions") != .Some(ext) {
+            fail .Unavailable
+        }
+        let raw = graphql_client.RawReply.json("{\"data\":{\"greeting\":\"Hello Ada\"}}")
+        if with_meta {
+            raw.meta = .{ status: .Some(200), media_type: .Some("application/json"), correlation_id: .Some("hello-1") }
+        }
+        raw
+    }
+}
+
+test "runtime example use a custom adapter with or without metadata" {
+    let op = greeting()?
+    let direct = graphql_client.decode_response(op, graphql_client.RawReply.json("{\"data\":{\"greeting\":\"Hello Ada\"}}"))?
+    for enabled in [false, true] {
+        provide { Memory(enabled) } {
+            let response = graphql_client.execute(op)?
+            assert graphql_client.require_data(response)? == graphql_client.require_data(direct)?
+            assert graphql_client.require_data(response)? == "Hello Ada"
+            if enabled {
+                assert response.meta.status == .Some(200) && response.meta.correlation_id == .Some("hello-1")
+                assert response.meta.media_type == .Some("application/json")
+            } else {
+                assert response.meta.status.is_none() && response.meta.correlation_id.is_none()
+            }
+        }
+    }
+}
+
+test "runtime example record an ordered script" {
+    let op = greeting()?
+    let reply = graphql_client.RawReply.json("{\"data\":{\"greeting\":\"Hi\"}}")
+    let script: Vec<Result<graphql_client.RawReply, graphql_client.TransportError>> = [.Ok(move reply), .Err(.Timeout)]
+    provide { graphql_client.Recording(move script) } {
+        let response = graphql_client.execute(op)?
+        assert graphql_client.require_data(response)? == "Hi"
+        let second = try graphql_client.execute(op)
+        assert second is .Err(.Transport(.Timeout))
+        let log = graphql_client.RecordingLog.requests()
+        assert log.len() == 2 && log[0].body() == op.request().body()
+    }
+}

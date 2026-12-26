@@ -1,0 +1,45 @@
+namespace graphql_client
+
+/// Inspection exists only in the provider scope. Recorded requests include
+/// their original bindings, so opt in only where retaining those is appropriate.
+pub service RecordingLog {
+    fn request_count() -> u64
+    fn requests() -> Vec<Request>
+}
+
+priv struct Script {
+    outcomes: Vec<Result<RawReply, TransportError>>
+    requests: Vec<Request> = []
+}
+
+priv fn script_storage(move outcomes: Vec<Result<RawReply, TransportError>>)
+    -> std.sync.Shared<std.sync.Mutex<Script>> {
+    outcomes.reverse()
+    std.sync.Shared.new_mutex<Script>(Script { outcomes: move outcomes })
+}
+
+/// One outcome per call in input order. Even failed and exhausted sends count.
+pub layer Recording(move outcomes: Vec<Result<RawReply, TransportError>>): Transport, RecordingLog {
+    let store: std.sync.Shared<std.sync.Mutex<Script>> = script_storage(move outcomes)
+
+    fn send(request: Request) -> RawReply fails { TransportError } {
+        let next = std.sync.Shared.with_mutex<Script, Option<Result<RawReply, TransportError>>>(
+            store, |mut state: Script| {
+                state.requests.push(request.clone())
+                state.outcomes.try_pop()
+            })
+        match move next {
+            .Some(.Ok(reply)) => move reply,
+            .Some(.Err(error)) => fail error,
+            .None => fail TransportError.Exhausted
+        }
+    }
+
+    fn request_count() -> u64 {
+        std.sync.Shared.with_mutex<Script, u64>(store, |mut state: Script| { state.requests.len() })
+    }
+
+    fn requests() -> Vec<Request> {
+        std.sync.Shared.with_mutex<Script, Vec<Request>>(store, |mut state: Script| { state.requests.clone() })
+    }
+}

@@ -35,39 +35,45 @@ def stage_server(dest, fetch=False):
         cache_packages(dest, CACHE)
 
 
-def deliver(observed, dest, request, digest):
-    require(observed.is_file(), "Server: missing observed request")
-    require(not (dest / "request.json").exists(), "Server: stale request")
+def deliver(observed, dest, request, digest, label="Server"):
+    require(observed.is_file() and not observed.is_symlink(), f"{label}: missing observed request")
+    require(not (dest / "request.json").exists(), f"{label}: stale request")
     payload = observed.read_bytes()
-    compare_request("server input", json.loads(payload), request, digest)
+    compare_request(f"{label} server input", json.loads(payload), request, digest)
     (dest / "request.json").write_bytes(payload)
 
 
-def verify_server(dest, mode, observed):
+def verify_server(dest, mode, observed, name="Server"):
+    label = f"{name} {mode}"
+    require(not dest.exists(), f"{label}: stale server directory")
     stage_server(dest)
     request, digest, response = expected(PROFILE / "expected")
     with TemporaryDirectory() as temp:
         bad = Path(temp) / "tampered.json"
-        with rejected("missing observed request"):
-            deliver(bad, dest, request, digest)
+        with rejected(f"{label}: missing observed request"):
+            deliver(bad, dest, request, digest, label)
         for field, value in (("query", request["query"] + "\n"), ("operationName", "Other"),
                              ("variables", {"id": "42", "first": 4})):
             bad.write_text(json.dumps({**request, field: value}))
-            with rejected(f"server input: {field} differs"):
-                deliver(bad, dest, request, digest)
-    deliver(observed, dest, request, digest)
+            with rejected(f"{label} server input: {field} differs"):
+                deliver(bad, dest, request, digest, label)
+    deliver(observed, dest, request, digest, label)
+    with rejected(f"{label}: stale request"):
+        deliver(observed, dest, request, digest, label)
     for filename in ("root.graphqls", "posts.graphqls"):
         shutil.copyfile(PROFILE / "schema" / filename, dest / filename)
-    require({p.name for p in dest.glob("*.json")} == {"request.json"} and not (dest / "expected").exists(),
-            "Server: unexpected reference input")
+    require({p.name for p in dest.glob("*.json")} == {"request.json"} and
+            not (dest / "expected").exists() and not (dest / "digest.txt").exists(),
+            f"{label}: unexpected reference input or stale output")
     run(dest, "blood", "check")
-    test_suite(dest, "Server", mode, "profile_server.execute observed Profile")
-    require((dest / "digest.txt").read_text() == digest, "Server: query digest differs")
+    test_suite(dest, name, mode, "profile_server.execute observed Profile")
+    require((dest / "digest.txt").read_text() == digest, f"{label}: query digest differs")
     arguments = read_json(dest / "arguments.json")
     require(arguments == request["variables"] and type(arguments["first"]) is int,
-            "Server: resolver arguments differ")
-    require(read_json(dest / "response.json") == response, "Server: response differs")
+            f"{label}: resolver arguments differ")
+    require(read_json(dest / "response.json") == response, f"{label}: response differs")
     print("  Observed request, server digest, resolver arguments and response agree")
+    return dest / "response.json"
 
 
 if __name__ == "__main__":

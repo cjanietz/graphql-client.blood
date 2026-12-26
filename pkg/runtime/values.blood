@@ -1,0 +1,49 @@
+namespace graphql_client
+
+/// A nullable variable or object member. Omit leaves its key off the wire.
+pub enum Input<T> { Omit, Null, Value(T) }
+
+/// A non-null input with a server default cannot be set to explicit null.
+pub enum Defaulted<T> { Omit, Value(T) }
+
+/// A conditional selection. Present(.None) is a selected nullable value.
+pub enum Presence<T> { Skipped, Present(T) }
+
+/// Whether the server omitted data, returned root null, or returned an object.
+pub enum Payload<T> { Absent, Null, Value(T) }
+
+@derive(Eq)
+pub enum PathSegment { Key(str), Index(u64) }
+
+@derive(Copy, Eq)
+pub struct Location { line: u64, column: u64 }
+
+pub struct GraphQLError {
+    message: str
+    locations: Vec<Location> = []
+    path: Vec<PathSegment> = []
+    extensions: Option<std.json.Value> = .None
+}
+
+pub struct ResponseMeta {
+    status: Option<u16> = .None
+    media_type: Option<str> = .None
+    correlation_id: Option<str> = .None
+}
+
+pub struct Response<T> {
+    data: Payload<T>
+    errors: Vec<GraphQLError> = []
+    extensions: Option<std.json.Value> = .None
+    meta: ResponseMeta = .{}
+}
+
+/// Inclusive, per-operation budgets. Depth counts open arrays and objects.
+@derive(Copy, Eq)
+pub struct Limits {
+    request_bytes: u64 = 1048576
+    reply_bytes: u64 = 8388608
+    depth: u64 = 64
+    reply_values: u64 = 250000
+    errors: u64 = 100
+}

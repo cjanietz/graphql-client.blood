@@ -1,0 +1,104 @@
+namespace graphql_client
+
+priv fn protocol(reason: ProtocolProblem, move path: Vec<PathSegment>) -> Error {
+    .Protocol { reason, at: .None, path: move path }
+}
+
+priv fn error_member(i: u64, key: str) -> Vec<PathSegment> {
+    [.Key("errors"), .Index(i), .Key(key.clone())]
+}
+
+priv fn position(item: std.json.Value, i: u64, j: u64, key: str) -> u64 fails { Error } {
+    if item.get_view(key) is .Some(v) && v.as_u64() is .Some(n) && n > 0 { return n }
+    fail protocol(.Locations, [.Key("errors"), .Index(i), .Key("locations"), .Index(j), .Key(key.clone())])
+}
+
+priv fn read_locations(error: std.json.Value, i: u64) -> Vec<Location> fails { Error } {
+    let .Some(list) = error.get_view("locations") else { return [] }
+    let .List { items } = list else { fail protocol(.Locations, error_member(i, "locations")) }
+    let locations: Vec<Location> = []
+    for j in 0..items.len() {
+        let item = items.get(j)
+        if !item.is_object() {
+            fail protocol(.Locations, [.Key("errors"), .Index(i), .Key("locations"), .Index(j)])
+        }
+        let line = position(item, i, j, "line")?
+        let column = position(item, i, j, "column")?
+        locations.push(.{ line, column })
+    }
+    locations
+}
+
+priv fn read_path(error: std.json.Value, i: u64) -> Vec<PathSegment> fails { Error } {
+    let .Some(list) = error.get_view("path") else { return [] }
+    let .List { items } = list else { fail protocol(.Path, error_member(i, "path")) }
+    let path: Vec<PathSegment> = []
+    for j in 0..items.len() {
+        let item = items.get(j)
+        if item.as_str() is .Some(key) {
+            path.push(.Key(move key))
+        } else if item.as_u64() is .Some(index) {
+            path.push(.Index(index))
+        } else {
+            fail protocol(.Path, [.Key("errors"), .Index(i), .Key("path"), .Index(j)])
+        }
+    }
+    path
+}
+
+priv fn read_extensions(object: std.json.Value, index: Option<u64>) -> Option<std.json.Value> fails { Error } {
+    let .Some(value) = object.get_view("extensions") else { return .None }
+    if !value.is_object() {
+        if index is .Some(i) { fail protocol(.Extensions, error_member(i, "extensions")) }
+        fail protocol(.Extensions, [.Key("extensions")])
+    }
+    .Some(value.to_owned())
+}
+
+priv fn read_errors(root: std.json.Value) -> Vec<GraphQLError> fails { Error } {
+    let .Some(list) = root.get_view("errors") else { return [] }
+    let .List { items } = list else { fail protocol(.Errors, [.Key("errors")]) }
+    if items.len() == 0 { fail protocol(.Errors, [.Key("errors")]) }
+    let errors: Vec<GraphQLError> = []
+    for i in 0..items.len() {
+        let item = items.get(i)
+        if !item.is_object() { fail protocol(.Errors, [.Key("errors"), .Index(i)]) }
+        let .Some(msg) = item.get_view("message") else { fail protocol(.Message, error_member(i, "message")) }
+        let .Some(message) = msg.as_str() else { fail protocol(.Message, error_member(i, "message")) }
+        errors.push(.{
+            message: move message, locations: read_locations(item, i)?, path: read_path(item, i)?,
+            extensions: read_extensions(item, .Some(i))?
+        })
+    }
+    errors
+}
+
+/// Validate the complete envelope before exposing data to the typed reader.
+/// A valid GraphQL error is part of the response, including on partial success.
+pub fn decode_response<T, R: Reader<T>>(op: Operation<T, R>, reply: RawReply)
+    -> Response<T> fails { Error } {
+    let root = parse_reply(reply.body[..], op.request.limits)?
+    if !root.is_object() { fail protocol(.Envelope, []) }
+    let errors = read_errors(root)?
+    let extensions = read_extensions(root, .None)?
+    let data: Payload<T> = match root.get_view("data") {
+        .None => {
+            if errors.len() == 0 { fail protocol(.Envelope, []) }
+            .Absent
+        },
+        .Some(v) => {
+            if v.is_null() { .Null }
+            else if v.is_object() {
+                let read = try op.reader.read(v)
+                match move read {
+                    .Ok(model) => .Value(move model),
+                    .Err(detail) => fail Error.Model(.{
+                        operation: op.request.name.clone(), detail: move detail, errors: move errors,
+                        extensions: move extensions, meta: reply.meta.clone()
+                    })
+                }
+            } else { fail protocol(.Data, [.Key("data")]) }
+        }
+    }
+    Response<T> { data: move data, errors: move errors, extensions: move extensions, meta: reply.meta.clone() }
+}

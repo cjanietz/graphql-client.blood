@@ -1,0 +1,47 @@
+namespace graphql_client
+
+/// A concrete reader borrows the JSON object for one call and returns an owned T.
+/// Store the selection's keys and resolved directives in the reader itself.
+pub trait Reader<T> {
+    fn read(reader: Self, data: std.json.Value) -> T fails { DecodeError }
+    /// A safe GraphQL type label for missing or incompatible values.
+    fn expected(reader: Self) -> str { "Object!" }
+}
+
+/// The result type travels with its reader even when T is an optional tuple.
+pub struct Operation<T, R> {
+    priv request: Request
+    priv reader: R
+}
+
+pub fn operation<T, R: Reader<T>>(move request: Request, move reader: R) -> Operation<T, R> {
+    Operation<T, R> { request: move request, reader: move reader }
+}
+
+pub fn Operation.request<T, R>(op: Operation<T, R>) -> view Request { op.request }
+pub fn Operation.reader<T, R>(op: Operation<T, R>) -> view R { op.reader }
+
+@derive(Copy, Eq, Show)
+pub enum OperationKind { Query, Mutation, Subscription }
+
+/// Only encode_request constructs a request. Its stored body matches these fields.
+pub struct Request {
+    priv kind: OperationKind
+    priv name: str
+    priv document: str
+    priv variables: std.json.Value
+    priv extensions: Option<std.json.Value>
+    priv limits: Limits
+    priv body: str
+}
+
+pub fn Request.kind(req: Request) -> OperationKind { req.kind }
+pub fn Request.name(req: Request) -> view str { req.name }
+pub fn Request.document(req: Request) -> view str { req.document }
+pub fn Request.variables(req: Request) -> view std.json.Value { req.variables }
+pub fn Request.extensions(req: Request) -> Option<view std.json.Value> {
+    if req.extensions is .Some(ext) { return .Some(ext) }
+    .None
+}
+pub fn Request.limits(req: Request) -> Limits { req.limits }
+pub fn Request.body(req: Request) -> view str { req.body }

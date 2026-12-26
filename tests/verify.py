@@ -1,4 +1,4 @@
-"""Exercise the M1 workspace, operation paths, isolated server and Git installs."""
+"""Exercise the workspace, typed consumers, isolated server and Git installs."""
 
 import sys
 from contextlib import contextmanager
@@ -11,6 +11,8 @@ from consumers import verify_consumers
 from interop import stage_server, verify_server
 from profile import verify_profile
 from reference import verify_reference
+from runtime_checks import CONSUMERS, required_suite, round_trip, verify_runtime_consumer
+from typechecks import verify_types
 from workspace import MEMBERS, check_graphql_pin, check_workspace, copy_workspace
 
 
@@ -43,6 +45,10 @@ def verify(work):
         check_workspace(workspace)
         check_and_lint(workspace, "Workspace")
         test_members(workspace, "Workspace", MEMBERS)
+    with stage("Runtime contracts"):
+        verify_types(work / "typechecks")
+        for mode in ("debug", "release"):
+            required_suite(workspace, "Runtime", mode, "graphql_client.runtime ", 30)
     with stage("Reference fixtures"):
         verify_reference()
     for mode in ("debug", "release"):
@@ -50,6 +56,11 @@ def verify(work):
             request = verify_profile(work / mode / "profile", mode)
         with stage(f"Server {mode}"):
             verify_server(work / mode / "server", mode, request)
+        for name in CONSUMERS:
+            with stage(f"{name} consumer {mode}"):
+                observed = verify_runtime_consumer(work / mode / name, name, mode)
+            with stage(f"{name} server and reply {mode}"):
+                round_trip(work / mode / f"{name}-server", mode, name, observed)
     with stage("Git consumers"):
         verify_consumers(work / "consumers")
 

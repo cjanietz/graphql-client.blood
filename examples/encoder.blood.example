@@ -1,0 +1,29 @@
+namespace sample
+
+test "runtime example standalone encoder" {
+    let query = "query Lookup($$id: ID!) { user(id: $$id) { name } }"
+    let vars = std.json.object()
+    graphql_client.put_member(mut vars, "id", .Str { value: "a\"b" })
+    let request = graphql_client.encode_request(.{
+        name: "Lookup", document: query.clone(), variables: vars.finish()
+    })?
+
+    let body = std.json.Value.parse(request.body())?
+    assert body.get("query")?.as_str() == .Some(query)
+    assert body.get("variables")?.get("id")?.as_str() == .Some("a\"b")
+}
+
+test "runtime example nested input" {
+    let patch = std.json.object()
+    let nickname: graphql_client.Input<str> = .Null
+    let notify: graphql_client.Defaulted<bool> = .Value(false)
+    graphql_client.put_input(mut patch, "nickname", nickname) { text =>
+        std.json.Value.Str { value: text.clone() }
+    }
+    graphql_client.put_defaulted(mut patch, "notify", notify) { flag =>
+        std.json.Value.Bool { value: flag }
+    }?
+    let vars = std.json.object()
+    graphql_client.put_member(mut vars, "patch", patch.finish())
+    assert vars.finish() == std.json.Value.parse("{\"patch\":{\"nickname\":null,\"notify\":false}}")?
+}

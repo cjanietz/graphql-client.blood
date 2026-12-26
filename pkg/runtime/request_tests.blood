@@ -1,0 +1,93 @@
+namespace graphql_client
+
+priv fn parts() -> RequestParts {
+    RequestParts { name: "Lookup", document: "query Lookup($$id: ID = \"base\") { user(id: $$id) { name } }" }
+}
+
+test "runtime encoder leaves omitted defaults on the server" {
+    let source = parts()
+    let vars = std.json.object()
+    let id: Input<str> = .Omit
+    put_input(mut vars, "id", id) { v => std.json.Value.Str { value: v.clone() } }
+    let req = encode_request(.{ variables: vars.finish(), ..source })?
+    let body = std.json.Value.parse(req.body())?
+    assert body.len() == 3 && body.get("variables")? == std.json.Value.parse("{}")?
+    assert body.get("query")?.as_str_view() == .Some(parts().document)
+    assert req.kind() == .Query && req.extensions().is_none()
+    assert req.name() == "Lookup" && req.limits() == Limits {}
+}
+
+test "runtime encoder keeps bindings out of document text" {
+    let quoted = "a\"b\\c\nλ"
+    let vars = std.json.object()
+    put_member(mut vars, "id", .Str { value: quoted.clone() })
+    let extensions = std.json.Value.parse("{\"vendor.key\":[1,null,{\"note\":\"ok\"}]}")?
+    let input = RequestParts { variables: vars.finish(), extensions: .Some(extensions.clone()), ..parts() }
+    let a = encode_request(input.clone())?
+    let b = encode_request(move input)?
+    assert a.body() == b.body()
+    let body = std.json.Value.parse(a.body())?
+    assert body.len() == 4 && body.get("operationName")?.as_str() == .Some("Lookup")
+    assert body.get("variables")? == a.variables() && a.variables().get("id")?.as_str() == .Some(quoted)
+    assert body.get("extensions")? == extensions && a.extensions() is .Some(ext) && ext == extensions
+    assert a.document() == parts().document && body.get("query")?.as_str() == .Some(parts().document)
+}
+
+priv fn invalid_request(move input: RequestParts, problem: RequestProblem, at: Vec<PathSegment>)
+    needs { std.test.Asserts } {
+    let result = try encode_request(move input)
+    assert result is .Err(.InvalidRequest { reason, path }) && reason == problem && path == at
+}
+
+test "runtime encoder rejects invalid components with a path" {
+    invalid_request(.{ document: "\n \t", ..parts() }, .BlankDocument, [.Key("query")])
+    for name in ["", "9", "bad-name", "é"] {
+        invalid_request(.{ name: name.clone(), ..parts() }, .OperationName, [.Key("operationName")])
+    }
+    invalid_request(.{ variables: std.json.Value.parse("[]")?, ..parts() }, .ObjectRequired, [.Key("variables")])
+    invalid_request(.{ extensions: .Some(.Null), ..parts() }, .ObjectRequired, [.Key("extensions")])
+    let bad = std.json.Value.parse("{\"$$id\":2}")?
+    invalid_request(.{ variables: move bad, ..parts() }, .VariableName, [.Key("variables"), .Key("$$id")])
+    let duplicate = std.json.Value.parse("{\"row\":[{\"k\":1,\"k\":2}]}")?
+    invalid_request(.{ extensions: .Some(move duplicate), ..parts() }, .DuplicateKey,
+                    [.Key("extensions"), .Key("row"), .Index(0), .Key("k")])
+    let malformed = std.json.object()
+    malformed.keys.push("extra")
+    invalid_request(.{ variables: malformed.finish(), ..parts() }, .InvalidObject, [.Key("variables")])
+    invalid_request(.{ limits: .{ depth: 129 }, ..parts() }, .UnsupportedDepth, [.Key("limits"), .Key("depth")])
+}
+
+test "runtime numbers must be a single valid JSON number" {
+    for number in ["NaN", "1.2.3", "001", "0e+", "1,2", "true", "1 ", ""] {
+        let o = std.json.object()
+        put_member(mut o, "x", .Number { value: .{ text: number.clone() } })
+        invalid_request(.{ variables: o.finish(), ..parts() }, .InvalidNumber, [.Key("variables"), .Key("x")])
+    }
+    for value in [std.f64.NAN, std.f64.INFINITY, -std.f64.INFINITY] {
+        let res = try float_value(value)
+        assert res is .Err(.InvalidRequest { reason: .InvalidNumber, .. })
+    }
+    assert float_value(1.25)?.as_f64() == .Some(1.25)
+    let vars = std.json.Value.parse("{\"_x2\":-12.0e+12}")?
+    let req = encode_request(.{ variables: move vars, ..parts() })?
+    assert req.body().contains("-12.0e+12")
+}
+
+test "runtime request limits include escaping and the envelope" {
+    let source = RequestParts { variables: std.json.Value.parse("{\"a\":[{\"b\":1}]}")?, ..parts() }
+    let baseline = encode_request(source.clone())?
+    let bytes = baseline.body().len()
+    let exact = encode_request(.{ limits: .{ request_bytes: bytes, depth: 4 }, ..source.clone() })?
+    assert baseline.body() == exact.body()
+    for allowance in [0u64, bytes - 1] {
+        let failed = try encode_request(.{ limits: .{ request_bytes: allowance }, ..source.clone() })
+        assert failed is .Err(.Limit(.RequestBytes))
+    }
+    for allowance in [0u64, 1, 3] {
+        let failed = try encode_request(.{ limits: .{ depth: allowance }, ..source.clone() })
+        assert failed is .Err(.Limit(.Depth))
+    }
+    let ext = std.json.Value.parse("{\"x\":[1]}")?
+    let failed = try encode_request(.{ limits: .{ depth: 2 }, extensions: .Some(move ext), ..parts() })
+    assert failed is .Err(.Limit(.Depth))
+}

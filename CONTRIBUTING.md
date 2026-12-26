@@ -8,7 +8,7 @@ Use Blood **0.0.20**, Clang 16 or newer, Git, Python 3.9 or newer and a POSIX sh
 sh tests/verify.sh
 ```
 
-This is the CI entry point. On a clean checkout it fetches the locked client and server packages into separate caches. It checks dependency resolution, compilation and lint, exercises all four Profile paths, runs the server and checks three fresh Git installations. Every test suite runs in debug and release. A failed stage or an empty test selection stops the run. The temporary builds and observed requests are removed on exit.
+This is the CI entry point. On a clean checkout it fetches the locked client and server packages into separate caches. It checks dependency resolution, compilation and lint, exercises the runtime, all four original Profile paths and both typed consumers, runs the isolated server and checks three fresh Git installations. Every execution suite runs in debug and release. A failed stage or an empty required selection stops the run. The temporary builds and observed requests are removed on exit.
 
 The first dependency fetch and new Git consumers can require network access. To prepare the two caches separately, use the workspace and server fetch commands below. If a download was interrupted, repeat the corresponding fetch.
 
@@ -36,6 +36,27 @@ The dependency check runs `blood pkg lock --offline` on a temporary copy. It com
 Only the HTTP adapter depends on Blood's HTTP package. Blood records transitive grants in the workspace manifest. Every grant path starts at `http`. Keep the runtime independent of GraphQL tooling and use named dependencies between siblings so consumers can install Git subpaths.
 
 For an intentional dependency change, review both GraphQL pins in the generator and DSL manifests, regenerate `package.lock` with `blood pkg lock` and update the matching revision and content checks in [the test helpers](tests/checks.py). Review the lockfile diff before sharing the change.
+
+## Runtime and typed consumers
+
+After `blood check`, exercise the [runtime](pkg/runtime/README.md) directly. The separate type checks compile a downstream reader, then verify the compiler rejects a mismatched model and explicit null for a defaulted non-null input.
+
+```sh
+python3 -B tests/typechecks.py
+blood --frozen test --dev -k 'graphql_client.runtime '
+blood --frozen test --release -k 'graphql_client.runtime '
+```
+
+Each of these commands stages one [handwritten producer](examples/) with the shared test host and runs it in both build modes.
+
+```sh
+python3 -B tests/runtime_checks.py named
+python3 -B tests/runtime_checks.py projection
+```
+
+The named example needs only the runtime. The projection uses the pinned GraphQL package and two SDL files. Neither workspace gets operation files or the expected JSON. Only the fixture host has filesystem access for its tests. It records the actual prepared requests in its own `exchange` directory. The outer verifier checks the reference digest and changed bindings, including the integer page size. The full command also checks that a filter selecting zero tests fails with the right suite name and build mode.
+
+Add `--server` to either command for the round trip. For example, `python3 -B tests/runtime_checks.py projection --server` runs the projection, executes its recorded request in a fresh server directory and decodes that server's reply with the projection reader. The checks reject missing, stale and altered handoffs. The independent Profile tests below keep their own output directory.
 
 ## Profile integration
 
@@ -72,4 +93,4 @@ blood pkg add "$REPO" --rev="$REV" --name=graphql_client --path=pkg/runtime
 blood pkg add "$REPO" --rev="$REV" --name=graphql_client_dsl --path=pkg/dsl
 ```
 
-The runtime locks one dependency. The DSL and combined examples each lock three, with a single copy of the runtime alongside the DSL and GraphQL. First-time installs can download GraphQL. Each consumer runs its package tests in debug and release, resolves the lockfile offline, checks the bytes and repeats both builds. To check a published client, run `python3 -B tests/consumers.py --published "$REPO" "$REV"` from this repository. That mode disables the local Git permission.
+The runtime locks one dependency. Its consumer also runs the encoder, custom transport, recorder and named Profile examples with inline replies and no filesystem grants. The DSL and combined examples each lock three, with a single copy of the runtime alongside the DSL and GraphQL. First-time installs can download GraphQL. Each consumer runs its package tests in debug and release, resolves the lockfile offline, checks the bytes and repeats both builds. To check a published client, run `python3 -B tests/consumers.py --published "$REPO" "$REV"` from this repository. That mode disables the local Git permission.

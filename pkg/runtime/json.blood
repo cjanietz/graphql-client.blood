@@ -1,0 +1,59 @@
+namespace graphql_client
+
+priv fn protocol_at(reason: ProtocolProblem, at: u64) -> Error {
+    .Protocol { reason, at: .Some(at), path: [] }
+}
+
+// Preflight the entire document, even fields that the model will never read.
+// Count values before allocating the DOM. Only the root errors array has a
+// separate entry budget. Compare decoded keys within each individual object.
+priv fn walk_reply(mut p: std.json.Pull, limits: Limits, mut remaining: u64,
+                   depth: u64, errors: bool) fails { Error, std.json.Bad } {
+    if remaining == 0 { fail Error.Limit(.ReplyValues) }
+    remaining -= 1
+    let kind = p.peek_kind()?
+    if (kind == .Object || kind == .Array) && depth >= limits.depth {
+        fail Error.Limit(.Depth)
+    }
+    match kind {
+        .Object => {
+            p.enter_object()?
+            let seen = Map.new<str, bool>()
+            while true {
+                let .Some(raw) = p.next_field_key()? else { break }
+                let key = std.json.key_str(raw)?
+                if seen.contains(key) { fail protocol_at(.DuplicateKey, p.offset()) }
+                let is_errors = depth == 0 && key == "errors"
+                seen.insert(move key, true)
+                walk_reply(mut p, limits, mut remaining, depth + 1, is_errors)?
+            }
+        },
+        .Array => {
+            p.enter_array()?
+            let count = 0u64
+            while p.next_elem_kind()?.is_some() {
+                if errors && count >= limits.errors { fail Error.Limit(.Errors) }
+                count += 1
+                walk_reply(mut p, limits, mut remaining, depth + 1, false)?
+            }
+        },
+        _ => p.skip_value()?
+    }
+}
+
+priv fn parse_reply(bytes: [u8], limits: Limits) -> std.json.Value fails { Error } {
+    if bytes.len > limits.reply_bytes { fail .Limit(.ReplyBytes) }
+    try {
+        std.bytes.validate_utf8(bytes)?
+        let p = std.json.Pull.with_surrogates(bytes, .Reject)
+        if p.next_doc()?.is_none() { fail protocol_at(.Json, p.offset()) }
+        let remaining = limits.reply_values
+        walk_reply(mut p, limits, mut remaining, 0, false)?
+        if !p.at_end() { fail protocol_at(.Json, std.json.skip_ws(bytes, p.offset())) }
+        std.json.Value.parse_bytes(bytes)?
+    } catch {
+        std.Malformed { at } => fail protocol_at(.Utf8, at),
+        std.json.Bad { at, .. } => fail protocol_at(.Json, at),
+        _ => ?
+    }
+}

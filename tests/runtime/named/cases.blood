@@ -1,0 +1,14 @@
+namespace sample
+
+priv fn sample_operation(id: str, first: i32) -> graphql_client.Operation<ProfileData, ProfileReader>
+    fails { graphql_client.Error } {
+    profile(.{ id: id.clone(), first })?
+}
+
+priv fn check_null_user(data: ProfileData) needs { std.test.Asserts } {
+    assert data.user.is_none()
+}
+
+priv fn check_label(data: ProfileData) needs { std.test.Asserts } {
+    assert data.user is .Some(u) && u.label == .Some("A") && u.posts.len() == 0
+}

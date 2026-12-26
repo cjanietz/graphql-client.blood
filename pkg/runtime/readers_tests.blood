@@ -1,0 +1,138 @@
+namespace graphql_client
+
+test "runtime selected null skipped and missing alias have different outcomes" {
+    let absent = std.json.Value.parse("{\"nickname\":\"a\"}")?
+    let present = std.json.Value.parse("{\"label\":null}")?
+    let maybe = nullable(StringReader {})
+    let skipped: Presence<Option<str>> = conditional(absent, "label", false, maybe)?
+    let selected: Presence<Option<str>> = conditional(present, "label", true, maybe)?
+    assert skipped is .Skipped && selected is .Present(.None)
+    let missing = try conditional<Option<str>, Nullable<StringReader>>(absent, "label", true, maybe)
+    assert missing is .Err(err) && err.expected == "String" && err.path == [.Key("label")] && err.actual.is_none()
+    let required = try field<str, StringReader>(present, "label", StringReader {})
+    assert required is .Err(err) && err.actual == .Some(.Null) && err.expected == "String!"
+    let wrong = try field<Option<str>, Nullable<StringReader>>(std.json.Value.parse("{\"label\":false}")?, "label", maybe)
+    assert wrong is .Err(err) && err.actual == .Some(.Bool) && err.expected == "String"
+}
+
+test "runtime scalar readers use GraphQL types without coercing JSON strings" {
+    let root = std.json.Value.parse("{\"id\":\"17\",\"ok\":false,\"n\":-2147483648,\"f\":2.75}")?
+    let id: str = field(root, "id", IdReader {})?
+    let ok: bool = field(root, "ok", BooleanReader {})?
+    let n: i32 = field(root, "n", IntReader {})?
+    let f: f64 = field(root, "f", FloatReader {})?
+    assert id == "17" && !ok && n.to_i64() == -2147483648i64 && f == 2.75
+    for bad in ["2147483648", "-2147483649", "2.2", "\"5\"", "null"] {
+        let v = std.json.Value.parse(bad)?
+        let result = try IntReader {}.read(v)
+        assert result is .Err(err) && err.expected == "Int!" && err.actual == .Some(v.kind())
+    }
+    let huge = std.json.Value.parse("1e900")?
+    let invalid = try FloatReader {}.read(huge)
+    assert invalid is .Err(err) && err.expected == "Float!"
+}
+
+test "runtime list and item nullability are independent" {
+    let strings = list(StringReader {})
+    let maybe_strings = nullable(list(StringReader {}))
+    let items = list(nullable(StringReader {}))
+    let both = nullable(list(nullable(StringReader {})))
+    let root = std.json.Value.parse("{\"s\":[\"b\",\"a\"],\"empty\":[],\"n\":null,\"mixed\":[\"ok\",null]}")?
+    let values: Vec<str> = field(root, "s", strings)?
+    let empty: Vec<str> = field(root, "empty", strings)?
+    assert values == ["b", "a"] && empty.len() == 0
+    let opt: Option<Vec<str>> = field(root, "n", maybe_strings)?
+    let opts: Option<Vec<Option<str>>> = field(root, "n", both)?
+    assert opt.is_none() && opts.is_none()
+    let mixed: Vec<Option<str>> = field(root, "mixed", items)?
+    let valid: Option<Vec<Option<str>>> = field(root, "mixed", both)?
+    assert mixed == [.Some("ok"), .None] && valid == .Some(mixed)
+    let bad = try field<Vec<str>, ListReader<StringReader>>(root, "n", strings)
+    assert bad is .Err(err) && err.path == [.Key("n")] && err.expected == "[String!]!"
+    let bad2 = try field<Vec<Option<str>>, ListReader<Nullable<StringReader>>>(root, "n", items)
+    assert bad2 is .Err(err) && err.expected == "[String]!"
+    let bad3 = try field<Vec<str>, ListReader<StringReader>>(root, "mixed", strings)
+    assert bad3 is .Err(err) && err.path == [.Key("mixed"), .Index(1)] && err.expected == "String!"
+    let bad4 = try field<Option<Vec<str>>, Nullable<ListReader<StringReader>>>(root, "mixed", maybe_strings)
+    assert bad4 is .Err(err) && err.path == [.Key("mixed"), .Index(1)] && err.actual == .Some(.Null)
+}
+
+priv struct Title {}
+priv struct Posts {}
+priv struct Root {}
+
+impl Reader<str> for Title {
+    fn expected(reader: Self) -> str { "Post!" }
+    fn read(reader: Self, data: std.json.Value) -> str fails { DecodeError } {
+        if !data.is_object() { fail mismatch(reader.expected(), data) }
+        field(data, "title", StringReader {})?
+    }
+}
+
+impl Reader<Vec<str>> for Posts {
+    fn expected(reader: Self) -> str { "User!" }
+    fn read(reader: Self, data: std.json.Value) -> Vec<str> fails { DecodeError } {
+        field(data, "posts", list(Title {}))?
+    }
+}
+
+impl Reader<Option<Vec<str>>> for Root {
+    fn read(reader: Self, data: std.json.Value) -> Option<Vec<str>> fails { DecodeError } {
+        field(data, "user", nullable(Posts {}))?
+    }
+}
+
+priv fn title_operation() -> Operation<Option<Vec<str>>, Root> fails { Error } {
+    let req = encode_request(.{ name: "Profile", document: "query Profile { user { posts { title } } }" })?
+    operation(move req, Root {})
+}
+
+test "runtime nullable parent stops descent and non-null items identify their index" {
+    let op = title_operation()?
+    let none = decode_response(op, RawReply.json("{\"data\":{\"user\":null}}"))?
+    assert none.data is .Value(.None)
+    let empty = decode_response(op, RawReply.json("{\"data\":{\"user\":{\"posts\":[]}}}"))?
+    assert empty.data is .Value(.Some(titles)) && titles.len() == 0
+    let bad = try decode_response(op, RawReply.json("{\"data\":{\"user\":{\"posts\":[null]}}}"))
+    assert bad is .Err(.Model(f)) && f.detail.path == [.Key("user"), .Key("posts"), .Index(0)] &&
+           f.detail.expected == "Post!" && f.detail.actual == .Some(.Null)
+    let missing = try decode_response(op, RawReply.json("{\"data\":{\"user\":{}}}"))
+    assert missing is .Err(.Model(f)) && f.detail.path == [.Key("user"), .Key("posts")] &&
+           f.detail.expected == "[Post!]!" && f.detail.actual.is_none()
+}
+
+test "runtime model failures retain validated diagnostics on either side of data" {
+    let data = "\"data\":{\"user\":{\"posts\":[{\"title\":7}]}}"
+    let issue = "\"errors\":[{\"message\":\"label unavailable\",\"path\":[\"user\",\"label\"],\"extensions\":{\"code\":1}}],\"extensions\":{\"ok\":true}"
+    for text in ["{$data,$issue}", "{$issue,$data}"] {
+        let reply = RawReply { body: std.bytes.of_str(text), meta: .{ status: .Some(200), correlation_id: .Some("a") } }
+        let result = try decode_response(title_operation()?, reply)
+        let .Err(.Model(f)) = result else { assert false; return }
+        assert f.operation == "Profile" && f.detail.expected == "String!" && f.detail.actual == .Some(.Number)
+        assert f.detail.path == [.Key("user"), .Key("posts"), .Index(0), .Key("title")]
+        assert f.errors[0].message == "label unavailable" && f.errors[0].path == [.Key("user"), .Key("label")]
+        assert f.errors[0].extensions is .Some(ext) && ext.get("code")?.as_u64() == .Some(1)
+        assert f.extensions is .Some(top) && top.get("ok")?.as_bool() == .Some(true)
+        assert f.meta.status == .Some(200) && f.meta.correlation_id == .Some("a")
+    }
+}
+
+test "runtime strict data policy borrows only complete results" {
+    let op = title_operation()?
+    let ok = decode_response(op, RawReply.json("{\"data\":{\"user\":{\"posts\":[{\"title\":\"first\"}]}}}"))?
+    assert require_data(ok)? is .Some(titles) && titles == ["first"]
+    let empty = decode_response(op, RawReply.json("{\"data\":{\"user\":null}}"))?
+    assert require_data(empty)? is .None
+    let issue = "\"errors\":[{\"message\":\"issue\"}]"
+    for text in ["{$issue}", "{\"data\":null,$issue}", "{\"data\":{\"user\":null},$issue}"] {
+        let response = decode_response(op, RawReply.json(text))?
+        let strict = try require_data(response)
+        assert strict is .Err(.Policy) && response.errors[0].message == "issue"
+        if text.contains("user") { assert response.data is .Value(.None) }
+        else if text.contains("data") { assert response.data is .Null }
+        else { assert response.data is .Absent }
+    }
+    let null_root = decode_response(op, RawReply.json("{\"data\":null}"))?
+    let strict = try require_data(null_root)
+    assert strict is .Err(.Policy) && null_root.data is .Null
+}
