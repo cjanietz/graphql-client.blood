@@ -1,0 +1,35 @@
+namespace graphql_client_codegen
+
+// Preserve node roles and child order independently of presentation and
+// source locations. Normalize the actual printed operation after re-parsing.
+priv fn describe(n: graphql.Node, mut out: str) {
+    let kind = "${n.kind}".replace("Kind.","")
+    let role = "${n.role}".replace("Role.","")
+    out.push("$role/$kind")
+    if !n.value.is_empty() { out.push("=${std.json.encode(n.value)}") }
+    if n.children.is_empty() { return }
+    out.push("(")
+    for i in 0..n.children.len() {
+        if i != 0 { out.push(",") }
+        describe(n.children[i],mut out)
+    }
+    out.push(")")
+}
+
+pub fn reference_result(schema: str, document: str, opaque: bool) -> str {
+    let t = combined_target()
+    t.scalars.insert("Slug",.Opaque)
+    if opaque { t.allow_unchecked_literals = ["Slug"] }
+    let source = for_fragments(schema,document)
+    if generate(t,source) is .Err(report) {
+        if report.issues.is_empty() { return "failed" }
+        return "rejected:${report.issues[0].code}"
+    }
+    let log = Log { name: t.name.clone(), limit: 10 }
+    let .Ok(a) = try analyze_for(t,source,true,false,|_,_|{ false },mut log) else { return "failed" }
+    if a.operations.len() != 1 { return "wrong count" }
+    let .Ok(tree) = graphql.parse(a.operations[0].client.document) else { return "invalid export" }
+    let result = ""
+    describe(tree.root,mut result)
+    move result
+}

@@ -25,19 +25,20 @@ fn emit_variables(s: DslSchema, plan: Plan, mut b: Buffer) fails { OutputLimit }
     }
 }
 
-priv fn direct_value(a: DslValue, term: str, indent: str, mut b: Buffer) fails { OutputLimit } {
+priv fn direct_value(a: DslValue, term: str, indent: str, mut b: Buffer, fragment: bool) fails { OutputLimit } {
     let name = quote(a.member.wire)
     let add = "args.add($name, ${quote(a.signature)}, "
     if a.member.required {
         b.put("$indent$add${a.encoder}($term, $name))\n")?
     } else {
-        b.put("${indent}match $term {\n$indent    .Omit => (),\n")?
+        let omitted = if fragment { "args.omit($name, ${quote(a.signature)})" } else { "()" }
+        b.put("${indent}match $term {\n$indent    .Omit => $omitted,\n")?
         if a.member.nullable { b.put("$indent    .Null => ${add}.Ok(.Null)),\n")? }
         b.put("$indent    .Value(item) => $add${a.encoder}(item, $name))\n$indent}\n")?
     }
 }
 
-fn emit_arguments(args: DslArguments, plan: Plan, mut b: Buffer) fails { OutputLimit } {
+fn emit_arguments(args: DslArguments, plan: Plan, mut b: Buffer, fragment: bool = false) fails { OutputLimit } {
     if args.values.is_empty() { return }
     for bound in [false,true] {
         let record: view str = if bound { args.bindings } else { args.record }
@@ -57,10 +58,10 @@ fn emit_arguments(args: DslArguments, plan: Plan, mut b: Buffer) fails { OutputL
                 b.put("    match $term {\n")?
                 b.put("        .Variable(handle) => args.share(${quote(a.member.wire)}, ${quote(a.signature)}, handle),\n")?
                 b.put("        .Direct(raw) => {\n")?
-                direct_value(a,"raw","            ",mut b)?
+                direct_value(a,"raw","            ",mut b,fragment)?
                 b.put("        }\n    }\n")?
             } else {
-                direct_value(a,term,"    ",mut b)?
+                direct_value(a,term,"    ",mut b,fragment)?
             }
         }
         b.put("    move args\n}\n")?

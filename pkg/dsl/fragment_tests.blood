@@ -1,0 +1,75 @@
+namespace graphql_client_dsl
+
+priv struct Page {}
+
+priv fn template(text: str) -> Fragment {
+    let .Ok(t) = move graphql.parse(text) else {
+        assert false
+        return .{ definition: .{ kind: .Document } }
+    }
+    .{ definition: t.root.children[0].clone() }
+}
+
+priv fn title(name: str = "Card") -> Pick<Page,str,Spread<Key<graphql_client.StringReader>>> {
+    spread(Page {},"Query",name,.{},Arguments.empty(),key("Query","title",graphql_client.StringReader {}))
+}
+
+priv fn catalog() -> Schema fails { BuildError } {
+    load_schema("directive @trace repeatable on FRAGMENT_DEFINITION | FRAGMENT_SPREAD directive @mark on FIELD type Query { title: String! }",[],.{},[
+        template("fragment Card on Query @trace { ...Left ...Right }"),
+        template("fragment Left on Query { ...Leaf }"),
+        template("fragment Right on Query { ...Leaf }"),
+        template("fragment Leaf on Query { title }"),
+        template("fragment Other on Query { title }")
+    ])?
+}
+
+test "dsl fragment repeated and disabled occurrences retain one diamond" {
+    let schema = catalog()?
+    let pick = select2(title().with_directive(directive("trace",Arguments.empty())),title().skip_if(true))
+    let op = finish(schema,.Query,"Show",.{},move pick)?
+    let text = op.request().document()
+    assert text.count("...Card") == 2 && text.count("fragment Card") == 1
+    assert text.contains("...Card @trace ...Card @skip") && text.contains("fragment Card on Query @trace")
+    assert text.count("...Leaf") == 2 && text.count("fragment Leaf") == 1 && !text.contains("Other")
+    assert text.contains("fragment Left on Query { ...Leaf } fragment Leaf on Query { title } fragment Right")
+    let obj = std.json.Value.parse("{\"title\":\"A\"}")?
+    let data: (str,graphql_client.Presence<str>) = op.reader().read(obj)?
+    assert data.0 == "A" && data.1 is .Skipped
+    let disabled = finish(schema,.Query,"Hidden",.{},title("Other").include_if(false))?
+    assert disabled.request().document().contains("fragment Other") && !disabled.request().document().contains("Card")
+    assert disabled.reader().read(std.json.Value.parse("{}")?)? is .Skipped
+}
+
+test "dsl fragment bad graph or directives have no dispatch" {
+    let schema = catalog()?
+    let cycle = load_schema("type Query { title: String! }",[],.{},[template("fragment Card on Query { ...Card }")])?
+    provide { graphql_client.Recording([]) } {
+        assert (try finish(schema,.Query,"Q",.{},title("Unknown"))) is .Err(e) && e.code == "UNKNOWN_FRAGMENT"
+        assert (try finish(cycle,.Query,"Q",.{},title())) is .Err(e) && e.code == "FRAGMENT_CYCLE"
+        let bad = title().with_directive(directive("mark",Arguments.empty()))
+        assert (try finish(schema,.Query,"Q",.{},move bad)) is .Err(e) && e.code == "DIRECTIVE_LOCATION"
+        let duplicate = title().include_if(true).include_if(true)
+        assert (try finish(schema,.Query,"Q",.{},move duplicate)) is .Err(e) && e.code == "DUPLICATE_DIRECTIVE"
+        let inc = title().with_directive(directive("stream",Arguments.empty()))
+        assert (try finish(schema,.Query,"Q",.{},move inc)) is .Err(e) && e.code == "INCREMENTAL_DELIVERY"
+        assert graphql_client.RecordingLog.request_count() == 0
+    }
+}
+
+test "dsl fragment selection, work and print allowances are finite" {
+    let schema = catalog()?
+    let ok = finish(schema,.Query,"Full",.{},title())?
+    let n = ok.request().document().len()
+    assert (try finish(schema,.Query,"Full",.{ limits: .{ print_bytes: n } },title())).is_ok()
+    assert (try finish(schema,.Query,"Full",.{ limits: .{ print_bytes: n-1 } },title())) is .Err(e) && e.stage == .Print
+    assert (try finish(schema,.Query,"Q",.{ limits: .{ spreads: 4 } },title())) is .Err(e) && e.code == "FRAGMENT_LIMIT"
+    assert (try finish(schema,.Query,"Q",.{ limits: .{ depth: 3 } },title())) is .Err(e) && e.code == "DEPTH"
+    assert (try finish(schema,.Query,"Q",.{ limits: .{ selections: 5 } },title())) is .Err(e) && e.code == "SELECTIONS"
+    assert (try finish(schema,.Query,"Q",.{ limits: .{ analysis_work: 1 } },title())) is .Err(e) && e.stage == .Analyze
+    assert (try finish(schema,.Query,"Q",.{ limits: .{ validation_work: 1 } },title())) is .Err(e) && e.code == "FRAGMENT_LIMIT"
+    assert (try finish(schema,.Query,"Q",.{ limits: .{ name_bytes: 4 } },title())) is .Err(e) && e.stage == .Name
+    assert (try finish(schema,.Query,"Q",.{ limits: .{ directives: 0 } },title())) is .Err(e) && e.code == "DIRECTIVES"
+    let pairs = select2(title("Leaf"),title("Other"))
+    assert (try finish(schema,.Query,"Q",.{ limits: .{ field_pairs: 0 } },move pairs)) is .Err(e) && e.stage == .Validate
+}

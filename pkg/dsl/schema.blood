@@ -8,11 +8,15 @@ pub struct SchemaLimits {
     issues: u64 = 10
 }
 
-pub struct Schema { priv owner: graphql.schema.Schema }
+pub struct Schema {
+    priv owner: graphql.schema.Schema
+    priv registry: Registry = .{}
+}
 
 /// The embedded schema was validated during generation. Reload it using
 /// exactly the previously observed custom literal occurrences, in order.
-pub fn load_schema(text: str, approved: Vec<(str,str,str)>, limits: SchemaLimits) -> Schema fails { BuildError } {
+pub fn load_schema(text: str, approved: Vec<(str,str,str)>, limits: SchemaLimits,
+                   move fragments: Vec<Fragment> = []) -> Schema fails { BuildError } {
     if text.len() > limits.bytes { fail BuildError { stage: .ParseSchema, code: "SCHEMA_BYTES" } }
     let inputs: Vec<graphql.SourceInput> = [.{ name: "schema.graphqls", text: text.clone() }]
     let options = graphql.Options { max_bytes: limits.bytes, max_tokens: limits.work,
@@ -42,5 +46,6 @@ pub fn load_schema(text: str, approved: Vec<(str,str,str)>, limits: SchemaLimits
             fail BuildError { stage: .SchemaLiterals, code: "UNAPPROVED_LITERAL" }
         }
     }
-    .{ owner: move owner }
+    let registry = register_fragments(move fragments,limits,text.len())?
+    .{ owner: move owner, registry: move registry }
 }

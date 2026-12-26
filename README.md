@@ -1,155 +1,188 @@
 # GraphQL Client for Blood
 
-A Blood client for typed GraphQL queries and mutations. Generate selectors
-from a schema to build queries in Blood, or generate named operations from
-GraphQL files. Both produce the same runtime `Operation<T,R>`.
+Generate a typed client from a GraphQL schema and query files, build a query
+in Blood, or use both approaches in one namespace. Every path produces a
+`graphql_client.Operation<T,R>`. The same transport can execute a file
+operation and a selection built at runtime.
 
-## Milestone 6 · HTTP transport
+| Mode | Inputs | Application packages | Start here |
+| --- | --- | --- | --- |
+| `operations` | Schema and named documents | `graphql_client` | [Query](examples/named.blood.example) and [mutation](examples/mutation.blood.example) |
+| `dsl` | Schema alone | `graphql_client_dsl` brings the runtime and GraphQL | [Selection](examples/projection.blood.example) and [mutation](examples/selection-mutation.blood.example) |
+| `both` | Schema and named documents | `graphql_client` and `graphql_client_dsl` | [Factory, reusable fragment, mutation and mapped scalar](examples/combined.blood.example) |
 
-Supply the optional [HTTP adapter](pkg/http/README.md) at the point of
-execution. The same call accepts a generated named operation or a projection.
-Both use POST by default and preserve partial data alongside GraphQL errors.
-Install the providers in `main` or a `test` after building the operation.
+## Run the examples
 
-```blood
-provide {
-    http.ClientFetch(http.ClientFetchConfig.default()),
-    http.Client.Bearer(token),
-    graphql_client_http.Adapter(.{ endpoint: "https://api.example.com/graphql" })
-} {
-    let response = graphql_client.execute(op)?
-}
-```
-
-Start with the [runnable stub example](examples/http.blood.example) and its
-[package manifest](examples/http-package.blood.example). The [adapter guide](pkg/http/README.md)
-explains required host services, single-attempt providers, opt-in GET, byte
-limits and cancellation. Blood 0.0.20's native TLS is pre-alpha and
-unaudited. Do not use it in production. Existing transports can keep their
-`send` signature and [extend exhaustive error matches](pkg/runtime/README.md#migrating-transport-error-matches).
-
-## Schema selectors
-
-The [DSL generator](pkg/dsl/README.md) accepts split SDL or one saved
-introspection result. Set `mode` to `"dsl"`, omit `documents` and install
-`graphql_client_dsl` in your application. Build the API once and reuse it.
-
-```blood
-let api = catalog.Api.new()?
-let profile = api.query("Profile") { q =>
-    q.user(.{ id: "42" }) { u =>
-        catalog.select3(
-            u.name(),
-            u.nickname("label"),
-            u.posts(.{ first: 3 }) { p => p.title() }
-        )
-    }
-}?
-let name = api.query("Name") { q => q.user(.{ id: "42" }) { u => u.name() } }?
-```
-
-The [projection example](examples/projection.blood.example) reads
-`Option<(str, Option<str>, Vec<str>)>` and `Option<str>` from the two
-operations. It also shows an invalid alias failing before dispatch.
-The [mutation example](examples/selection-mutation.blood.example) uses
-`api.mutation` and a typed patch. Values travel as variables.
-
-Generated files embed a validation schema with type names, fields and
-defaults. Review those public details before distributing a binary.
-The application needs no schema files, generator, endpoint or host grants
-to build operations or decode replies.
-
-## Named operations
-
-The [offline generator](pkg/codegen/README.md) accepts split SDL or one saved
-introspection result. It validates all operations and fragments together, then
-prints each query or mutation with just the fragments it uses. This mode
-requires only `graphql_client` and your scalar codecs in the application.
-
-```blood
-let op = shop.profile(.{ id: "42", first: 3 })?
-let response = graphql_client.execute(op)?
-let data = graphql_client.require_data(response)?
-```
-
-The [Profile example](examples/named.blood.example) exposes `user.label` for
-the alias `label: nickname`. The [UpdateUser example](examples/mutation.blood.example)
-clears a nickname while explicitly sending a blank note and a false flag.
-The compiler checks required variables and selected fields. Generated readers
-distinguish skipped selections, null values and malformed replies.
-
-## Generate and check
-
-Build the [command](cmd/blood-gql/README.md) from the workspace root.
+Use Blood **0.0.20**, Clang 16 or newer, Git and a POSIX shell. Start at
+the root of this checkout. The examples install their libraries from the
+checkout so you can run them before HTTPS distribution is verified.
+Build the [generator](cmd/blood-gql/README.md) once.
 
 ```sh
 blood pkg fetch
 blood check
-blood --frozen build blood_gql.main --release -o /tmp/blood-gql
+demo=$(mktemp -d "${TMPDIR:-/tmp}/blood-example.XXXXXX")
+blood --frozen build blood_gql.main --release -o "$demo/blood-gql"
 ```
 
-Run the [selectors](examples/selectors.json) and [named operations](examples/graphql-client.json)
-in a disposable project. Use the same commands with your own
-[configuration](pkg/codegen/README.md#version-1-configuration).
+In the same shell, create three independent projects, generate and check
+the sources, then execute queries and mutations against recorded replies.
+No server, credentials or further downloads are needed.
 
 ```sh
-project=$(mktemp -d)
-cp examples/graphql-client.json examples/selectors.json "$project/"
-cp -R tests/fixtures/profile tests/fixtures/operations "$project/"
-/tmp/blood-gql generate --config "$project/selectors.json"
-/tmp/blood-gql check --config "$project/selectors.json"
-/tmp/blood-gql generate --config "$project/graphql-client.json"
-/tmp/blood-gql check --config "$project/graphql-client.json"
-python3 -B tests/consumers.py
+(
+    set -eu
+    for mode in operations dsl both; do
+        project="$demo/$mode"
+        sh examples/new-project.sh "$project" "$mode"
+        "$demo/blood-gql" generate --config "$project/sample/graphql-client.json"
+        "$demo/blood-gql" check --config "$project/sample/graphql-client.json"
+        (
+            cd "$project"
+            blood pkg lock --offline
+            blood check
+            blood --frozen test --dev -k 'sample.'
+            blood --frozen test --release -k 'sample.'
+        )
+    done
+)
 ```
 
-`check` is read-only and returns 1 for drift or 2 for an error. Review and
-commit the generated sources with their ownership inventory. Filter by
-`--target catalog` or `--target changes` for selectors and `--target shop`
-or `--target edits` for named operations. The final command runs the examples
-in fresh Git consumers with recording and stub transports. The optional
-`--shared-only` flag generates shared conversions for `operations`, `dsl`
-or `both`. Full `both` generation, subscriptions and incremental delivery
-remain outside this milestone.
+The [setup script](examples/new-project.sh) copies just the selected client
+packages, application sources and inputs into a new workspace. It refuses to
+overwrite an existing project. Keep the temporary directory while you explore.
+Look under `$demo/both/sample/generated/store` for `operations/profile.blood`,
+`dsl/api.blood` and `fragments/user_fields.blood`. The workspace's only
+external dependency is GraphQL. The operations project has none.
 
-## Runtime
+To use your own schema, copy the [operation](examples/graphql-client.json),
+[DSL](examples/selectors.json) or [combined](examples/combined.json)
+configuration. Paths are relative to the configuration file. Use split SDL
+or one saved introspection result. For `dsl`, omit `documents`. Point the
+output at a directory the generator owns. Run the same `generate` and
+`check` commands after editing the inputs. A read-only check exits 0 when
+current, 1 for drift and 2 for an error. Commit the generated sources with
+their `.blood-gql-files.json` inventories.
 
-The [public runtime](pkg/runtime/README.md) runs named queries and mutations with any application-supplied transport. It encodes a checked request, sends once and decodes typed data alongside GraphQL errors. Applications with an existing networking stack can call `encode_request` and `decode_response` separately. The runtime has no package dependencies or host grants.
+## Choose the result type
 
-The generated [named operation](examples/named.blood.example) returns `shop.ProfileData`.
-The independent [typed projection](examples/projection.blood.example) builds and validates
-a detached selection against the schema and returns `Option<(str, Option<str>, Vec<str>)>`.
-Both use the same call pattern.
+A file operation exposes records for just the selected fields. In
+[Profile](tests/fixtures/profile/operations/profile.graphql) the alias
+`label: nickname` becomes `user.label`. The compiler checks the variable
+types. The generated readers distinguish a skipped field, a nullable value
+and a malformed reply.
 
 ```blood
-provide { graphql_client.Recording([.Ok(move reply)]) } {
-    let response = graphql_client.execute(op)?
-    check_ada(graphql_client.require_data(response)?)
+let op = store.profile(.{ id: "42", first: 3 })?
+let response = graphql_client.execute(op)?
+let data = graphql_client.require_data(response)?
+```
+
+Build a [schema API](pkg/dsl/README.md) once and reuse it. With `both`, a
+[fragment](tests/fixtures/combined/operations/fragments/user_fields.graphql)
+also becomes a typed selector. This query returns an optional
+`store.UserFieldsFragment`. The spread belongs to the `User` scope and
+`first` is a required integer. Repeated spreads share one definition in
+the final document.
+
+```blood
+let api = store.Api.new()?
+let op = api.query("Card") { q => q.user(.{ id: "42" }) { u =>
+    u.spread_user_fields(.{ first: 3 })
+} }?
+let response = graphql_client.execute(op)?
+let card: Option<store.UserFieldsFragment> = graphql_client.require_data(response)?.to_owned()
+```
+
+The combined example also sends a typed patch and maps `DateTime` through
+[local codecs](examples/combined-dates.blood.example). For a complete view
+built from generated data, run the [HTML directory](examples/directory/README.md).
+See [generation options](pkg/codegen/README.md) and the [design guide](docs/client-design.md)
+for limits and the steps to save a DSL operation as a query file.
+
+## Supply a transport
+
+The [runtime](pkg/runtime/README.md) and the [DSL](pkg/dsl/README.md) need
+no host grants. Provide a `graphql_client.Transport` around `execute`.
+A [custom provider](examples/adapter.blood.example) can use the checked
+request body with an existing networking stack. You can also
+[encode](examples/encoder.blood.example) and decode separately.
+
+```blood
+provide { Memory(true) } {
+    let reply = graphql_client.execute(greeting()?)?
+    assert graphql_client.require_data(reply)? == "Hello Ada"
 }
 ```
 
-Use `response.data` and `response.errors` directly when partial results are useful. See the [standalone encoder](examples/encoder.blood.example) and [custom adapter](examples/adapter.blood.example) for runnable examples. The [design](docs/client-design.md) covers the operation generator, schema-wide DSL and HTTP adapter.
+For HTTP, install the [optional adapter](pkg/http/README.md) and Blood's
+`http` package using the [scoped grants](examples/http-package.blood.example).
+Only the HTTP chain gets host capabilities. The [authenticated stub](examples/http-combined.blood.example)
+uses a dummy bearer token and inspects the actual header and JSON body.
+Supply credentials at execution time and keep them out of source, generated
+files and logs.
 
-| Package | Role |
-| --- | --- |
-| [`graphql_client`](pkg/runtime/) | Runtime for typed operations, with only the Blood standard library |
-| [`graphql_client_codegen`](pkg/codegen/) | Offline schema and operation analysis for generation |
-| [`graphql_client_dsl`](pkg/dsl/) | Selection construction using the runtime and shared GraphQL library |
-| [`graphql_client_http`](pkg/http/README.md) | Optional HTTP adapter |
-| [`blood_gql`](cmd/blood-gql/) | Command for file discovery, checking and generation |
+```blood
+provide {
+    http.Client.Stub(move stub),
+    http.Client.Bearer(token.clone()),
+    graphql_client_http.Adapter(.{ endpoint: "https://example.test/graphql" })
+} {
+    let reply = graphql_client.execute(op)?
+    assert reply.errors.is_empty()
+}
+```
+
+**Blood 0.0.20's native TLS is pre-alpha and unaudited. Do not use it in
+production.** Supply an application transport or a vetted fetch provider.
+The adapter defaults to POST. Use a single-attempt provider. A timeout,
+cancellation or lost response after a mutation can leave the outcome unknown.
+Reconcile the server state before considering another write.
+
+Inspect `response.data` and `response.errors` together for partial success.
+Use `require_data` to reject any GraphQL errors or absent or null root data.
+Since M6, exhaustive transport matches need `Rejected { reason, status }`
+and `ReplyTooLarge`. The latter maps to `Error.Limit(.ReplyBytes)` during
+execution. See the [migration guide](pkg/runtime/README.md#migrating-transport-error-matches).
+
+## Migrate a target to both modes
+
+1. Save the existing configuration, generated tree, inventory and dependency
+   lock together. Use the same client revision for the generator and packages.
+2. Add the DSL to an operations project. For a DSL project, add named documents
+   and a direct runtime dependency. Map custom scalars across the full schema.
+   Review the schema names and defaults embedded in the application.
+3. Set `mode` to `both` while keeping the target name, namespace and output path.
+   Run a full `check` and inspect the drift. File operations keep naming priority.
+   New schema declarations and DSL helpers may gain suffixes.
+4. Resolve conflicts, run `generate`, run a full `check` again and compile your
+   existing callers. The version 2 inventory owns the shared files, operations,
+   selectors and fragments. A `--shared-only` check covers only the shared subset.
+5. For rollback, restore the saved sources, inventory, configuration and
+   dependencies together. Use a separate output directory to narrow a target.
+   Follow the [promotion and recovery rehearsal](cmd/blood-gql/README.md#promote-operations-to-combined-output)
+   before changing a shared tree.
+
+## Release status
+
+The [0.1.0 release notes](docs/releases/0.1.0.md) cover commit-pinned
+installation, compatibility and rollback. See the [changelog](CHANGELOG.md)
+and [candidate checklist](docs/releases/candidate-report.md) before release.
+HTTPS distribution is unverified.
 
 ## Verify the workspace
 
-Use Blood 0.0.20. See [Contributing](CONTRIBUTING.md) for the toolchain and dependency setup.
+Use Python 3.9 or newer and follow [Contributing](CONTRIBUTING.md) to run
+the [offline measurements](docs/dsl-measurements.md) or check individual suites.
+Full verification acquires the locked dependencies, runs both builds, tests
+five Git installations and exercises an isolated server and HTTP fault peers.
 
 ```sh
 sh tests/verify.sh
 ```
 
-Verification compiles full and shared output in runtime-only, DSL-only and combined Git consumers,
-checks the separate HTTP install and exercises CLI drift, promotion, ownership and rollback.
-Both typed consumers run Profile over recording, HTTP stubs and a real isolated
-loopback server. Fault tests cover lost mutation replies and interrupted reads.
-No running endpoint or adjacent source repositories are required.
-
-The test fixtures adapt examples from [graphql.blood](https://github.com/cjanietz/graphql.blood) and [graphql-server.blood](https://github.com/cjanietz/graphql-server.blood). See [LICENSE](LICENSE) for their MIT notice.
+The client supports queries and mutations. Subscription transports, incremental
+delivery and persisted-query negotiation are outside this release.
+The test fixtures adapt examples from [graphql.blood](https://github.com/cjanietz/graphql.blood),
+[graphql-server.blood](https://github.com/cjanietz/graphql-server.blood)
+and [html.blood](examples/directory/README.md) under the [MIT license](LICENSE).

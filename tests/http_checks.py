@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional
 
-from checks import (HTTP_HASHES, ROOT, CheckError, blood_json, check_and_lint, check_http_dep, offline_lock,
+from checks import (GRAPHQL, GRAPHQL_HASH, HTTP_HASHES, ROOT, CheckError, blood_json, check_and_lint, check_http_dep, offline_lock,
                     require, required_suite, run)
 from example_generation import generate_examples, install_examples
 from profile import compare_request
@@ -17,6 +17,14 @@ from runtime_checks import CONSUMERS, HOST
 from workspace import WORKSPACE_FILES, copy_workspace
 
 CLIENT = ROOT / "tests/http_client"
+COMBINED = ("combined-named", "combined-projection")
+CALLERS = CONSUMERS + COMBINED
+STAGES = ("recording", "stub", "live")
+
+
+def proof_tokens():
+    return {(name, via): secrets.token_hex(16) for name in CALLERS for via in STAGES}
+
 BINDINGS = {"reference": {"id": "42", "first": 3}, "escaped": {"id": 'a"b\\λ', "first": 5},
             "page": {"id": "42", "first": 7}}
 
@@ -31,9 +39,12 @@ class Evidence:
 def stage_client(dest, name, mode, generated, live=False):
     """Give each producer its own app, with no server, CLI or generator in the graph."""
     label = f"HTTP {name} {mode}"
-    require(name in CONSUMERS and not dest.exists(), f"{label}: unknown or stale application")
+    require(name in CALLERS and not dest.exists(), f"{label}: unknown or stale application")
+    combined = name in COMBINED
+    caller = name.split("-")[-1]
+    dsl = combined or caller == "projection"
     members = ["pkg/runtime", "pkg/http"]
-    if name == "projection":
+    if dsl:
         members.append("pkg/dsl")
     files = [p for p in WORKSPACE_FILES if str(Path(p).parent) in members and not p.endswith("_tests.blood")]
     copy_workspace(dest, files)
@@ -44,27 +55,41 @@ def stage_client(dest, name, mode, generated, live=False):
     app = dest / "sample"
     app.mkdir()
     manifest = (CLIENT / "package.blood").read_text()
-    if name == "projection":
+    if dsl:
         manifest = manifest.replace("deps: [", 'deps: [\n        Dep { name: "graphql_client_dsl", caps: [] }')
     if live:
         manifest = manifest.replace("test_caps: [.Fs]", 'entry: "sample.main"')
     (app / "package.blood").write_text(manifest)
-    for src in (HOST / name / "cases.blood", CLIENT / f"{name}.blood", CLIENT / "common.blood",
+    module = "shop" if caller == "named" else "catalog"
+    def stage(src, filename=None):
+        code = src.read_text()
+        if combined:
+            code = code.replace(module + ".", "store.")
+        (app / (filename or src.name)).write_text(code)
+
+    for src in (HOST / caller / "cases.blood", CLIENT / f"{caller}.blood", CLIENT / "common.blood",
                 CLIENT / ("live.blood" if live else "offline_tests.blood")):
-        shutil.copyfile(src, app / src.name)
+        stage(src)
     if not live:
-        shutil.copyfile(ROOT / "examples" / f"{name}.blood.example", app / "producer.blood")
-    install_examples(app, mode, ("shop",) if name == "named" else ("catalog",), generated)
+        stage(ROOT / "examples" / f"{caller}.blood.example", "producer.blood")
+    elif combined:
+        stage(CLIENT / f"{name}.blood", "combined_faults.blood")
+    else:
+        stage(CLIENT / "standalone.blood")
+    install_examples(app, mode, ("store" if combined else module,), generated)
     run(dest, "blood", "pkg", "lock", "--offline")
     deps = offline_lock(dest)
-    require({d["name"] for d in deps} == set(HTTP_HASHES) | ({"graphql"} if name == "projection" else set()),
+    expected_packages = set(HTTP_HASHES) | ({"graphql"} if dsl else set())
+    require(len(deps) == len(expected_packages) and {d["name"] for d in deps} == expected_packages,
             f"{label}: unexpected dependency graph")
     for package in deps:
-        if package["name"] != "graphql":
+        if package["name"] == "graphql":
+            require((package["rev"], package["hash"]) == (GRAPHQL, GRAPHQL_HASH), f"{label}: wrong GraphQL")
+        else:
             check_http_dep(package, label)
     info = blood_json(dest, "pkg", "info", "sample")
     direct = {"graphql_client", "graphql_client_http", "http"}
-    if name == "projection":
+    if dsl:
         direct.add("graphql_client_dsl")
     require(set(info["deps"]) == direct and not info["allow_ffi"], f"{label}: wrong dependencies or FFI")
     check_and_lint(dest, label)
@@ -92,20 +117,26 @@ def check_profile(actual, label, case="reference"):
     require(actual.get("result") == response, f"{label}: typed result differs")
 
 
-def verify_offline(dest, name, mode, generated):
+def check_offline(actual, label, case="reference"):
+    check_profile(actual, label, case)
+    require(actual.get("reply") == expected(PROFILE / "expected")[2], f"{label}: raw reply differs")
+
+
+def verify_offline(dest, name, mode, generated, tokens):
     stage_client(dest, name, mode, generated)
     label = f"HTTP offline {name}"
     exchange = dest / "exchange"
     exchange.mkdir()
     stages = [f"{via}-{case}" for via in ("recording", "stub") for case in BINDINGS] + ["stub-extended"]
-    runs = {stage: secrets.token_hex(16) for stage in stages}
+    runs = {stage: tokens[name, stage.split("-")[0]] if stage.endswith("-reference")
+            else secrets.token_hex(16) for stage in stages}
     for stage, token in runs.items():
         (exchange / f"{stage}.id").write_text(token)
     required_suite(dest, label, mode, "sample.HTTP consumer ", 5)
     for stage, token in runs.items():
         context = f"{label} {mode} {stage}"
         path = exchange / f"{stage}.json"
-        check_profile(read_evidence(path, token, context), context, stage.split("-")[1])
+        check_offline(read_evidence(path, token, context), context, stage.split("-")[1])
     require({p.stem for p in exchange.glob("*.json")} == set(stages),
             f"{label} {mode}: unexpected evidence")
     print(f"  {name} {mode} recording and stub: verified Profile, 111 bytes, SHA-256, bindings and typed data")
@@ -124,5 +155,6 @@ if __name__ == "__main__":
             work = Path(temp) / mode
             verify_adapter(ROOT, mode)
             generated = generate_examples(work / "examples", mode)
-            for name in CONSUMERS:
-                verify_offline(work / name, name, mode, generated)
+            tokens = proof_tokens()
+            for name in CALLERS:
+                verify_offline(work / name, name, mode, generated, tokens)

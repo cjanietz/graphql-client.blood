@@ -154,6 +154,7 @@ def required_suite(dest, name, mode, selection, minimum, env=None):
                 f"Unexpected empty-selection failure: {error}")
     else:
         raise CheckError(f"{name} {mode}: an empty selection passed")
+    return tests
 
 
 def test_members(directory, label, members, env=None):

@@ -31,6 +31,7 @@ struct Model {
     abstract_type: bool = false
     fallback: Option<u64> = .None
     tag: str = ""
+    tag_slot: Option<u64> = .None
     name: str = ""
     reader: str = ""
 }
@@ -53,6 +54,7 @@ struct Executable {
     companion: str = ""
     variables: str = ""
     flags: str = ""
+    tag_paths: Vec<str> = []
 }
 
 struct OpBudget {
@@ -118,8 +120,11 @@ priv struct Pending {
 
 // Iteration keeps even a long chain of nested fragments off the call stack.
 priv fn retain_shapes(root: graphql.analyze.SelectionShape, written: Written, mut state: Executable,
-                      mut budget: OpBudget, mut log: Log) fails { Stop } {
+                      mut budget: OpBudget, mut log: Log, parent: Option<graphql.analyze.FieldPlan> = .None) fails { Stop } {
     state.models.push(.{ wire: state.root.clone(), path: budget.name.clone(), suffix: "" })
+    if parent is .Some(field) && root.definition().kind() != .ObjectTypeDefinition {
+        retain_unknown(written,field,0,mut state,mut budget,mut log)?
+    }
     let todo: Vec<Pending> = [Pending { shape: root, id: 0 }]
     while todo.try_pop() is .Some(pending) {
         budget.spend(1,"shape",mut log)?
@@ -168,12 +173,14 @@ priv fn retain_shapes(root: graphql.analyze.SelectionShape, written: Written, mu
     }
 }
 
-fn retain_plan(plan: graphql.analyze.OperationPlan, move schema: graphql.schema.SchemaView, share: u64, mut log: Log)
+fn retain_plan(plan: graphql.analyze.OperationPlan, move schema: graphql.schema.SchemaView, share: u64, mut log: Log,
+               fragment_site: Option<Site> = .None)
     -> Executable fails { Stop } {
     let h = plan.header()
     let state = Executable { kind: h.kind().to_owned(), root: h.root().name().to_owned(), site: located(h.definition()) }
     let .Some(name) = h.name() else { fail Stop {} }
     let budget = OpBudget { name: name.to_owned(), at: state.site.clone(), left: share }
+    if fragment_site is .Some(at) { state.site = at.clone(); budget.at = at.clone() }
     count_syntax(h.definition().syntax(),mut budget,mut log)?
     let variables = plan.variables()
     for i in 0..variables.len() {
@@ -189,6 +196,14 @@ fn retain_plan(plan: graphql.analyze.OperationPlan, move schema: graphql.schema.
             if graphql.ast.name(f.syntax()) is .Some(k) { written.ids.insert(k.to_owned(),i) }
         }
     }
-    retain_shapes(plan.result(),written,mut state,mut budget,mut log)?
+    if fragment_site.is_some() {
+        // The probe field supplies the declared parent even on abstract
+        // types. Start directly at its selection, dropping the private root.
+        let .Some(branch) = plan.result().at(0) else { fail Stop {} }
+        let .Some(field) = branch.at(0) else { fail Stop {} }
+        let .Some(child) = field.children() else { fail Stop {} }
+        state.root = child.definition().name().to_owned()
+        retain_shapes(child,written,mut state,mut budget,mut log,.Some(field))?
+    } else { retain_shapes(plan.result(),written,mut state,mut budget,mut log)? }
     move state
 }

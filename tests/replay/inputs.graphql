@@ -1,0 +1,26 @@
+query Conditional($id: ID!, $show: Boolean!) {
+  user(id: $id) { name label: nickname @include(if: $show) }
+}
+
+query Nested($show: Boolean!, $trace: String!) {
+  ...Rows @trace(label: $trace)
+}
+fragment Rows on Query @trace(label: "root") {
+  nodes { ...Summary }
+}
+fragment Summary on Node {
+  id
+  ... on User { ...Details }
+}
+fragment Details on User {
+  name @include(if: $show)
+}
+
+mutation Order($early: Boolean!) {
+  a: save @include(if: $early)
+  b: erase
+  a: save
+}
+mutation Write($by: Lookup!, $date: DateTime!, $patch: Patch!) {
+  write(by: $by, date: $date, patch: $patch) { state at }
+}

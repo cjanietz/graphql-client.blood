@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "targets": [
+    {
+      "name": "people",
+      "namespace": "sample.people",
+      "mode": "operations",
+      "schema": ["schema.graphqls"],
+      "documents": ["directory.graphql"],
+      "out": "generated/people"
+    }
+  ]
+}

@@ -17,7 +17,7 @@ impl<T,R: Projection<T>> Projection<Branch<T>> for Case<R> {
 pub fn branch<P,C,T,R: Projection<T>>(scope: P, parent: str, object: str, limits: Limits,
         move child: Pick<C,T,R>) -> Pick<P,Branch<T>,Case<R>> {
     let member = Field { parent: parent.clone(), name: object.clone(), key: "", signature: "", limits }
-    let tree = wrap(move member,move child.tree,true)
+    let tree = wrap(move member,move child.tree,.Case)
     .{ tree: move tree, reader: .{ parent: parent.clone(), projection: .{
         object: object.clone(), reader: move child.reader
     } } }

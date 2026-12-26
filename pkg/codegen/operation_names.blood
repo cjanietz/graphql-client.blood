@@ -1,9 +1,9 @@
 namespace graphql_client_codegen
 
-priv fn name_model(prefix: str, root: bool, mut m: Model, mut symbols: Symbols) {
+priv fn name_model(prefix: str, root: bool, mut m: Model, mut symbols: Symbols, fragment: bool) {
     let base = "$prefix${m.suffix}"
     let preferred = if root { "${base}Data" } else { base.clone() }
-    m.name = symbols.take(preferred,m.path,"model")
+    m.name = if root && fragment { prefix.clone() } else { symbols.take(preferred,m.path,"model") }
     m.reader = symbols.take("${base}Reader",m.path,"reader")
     let cases = Symbols {}
     cases.assigned.insert("Unknown",true)
@@ -39,8 +39,12 @@ priv fn name_operation(name: str, mut unit: Executable, mut symbols: Symbols, mu
         let local = members.take(spelling(key,false),"$name.$key","variable")
         unit.bindings[i].member.name = move local
     }
+    name_models(name,prefix,mut unit,mut symbols,false)
+}
+
+fn name_models(name: str, prefix: str, mut unit: Executable, mut symbols: Symbols, fragment: bool) {
     for i in 0..unit.models.len() {
-        name_model(prefix,i == 0,mut unit.models[i],mut symbols)
+        name_model(prefix,i == 0,mut unit.models[i],mut symbols,fragment)
         for f in unit.models[i].fields {
             let wire = f.member.named_type
             if f.child.is_some() || builtin(wire).is_some() || unit.leaf_ids.contains(wire) { continue }
@@ -69,6 +73,11 @@ pub fn operation_path(path: str) -> bool {
 
 pub fn dsl_path(path: str) -> bool {
     let file = path.strip_prefix("dsl/") ?? return false
+    portable_source(file)
+}
+
+pub fn fragment_path(path: str) -> bool {
+    let file = path.strip_prefix("fragments/") ?? return false
     portable_source(file)
 }
 

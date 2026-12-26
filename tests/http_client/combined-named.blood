@@ -1,0 +1,12 @@
+namespace sample
+
+fn fault(case: str, run: str) -> str
+        needs { graphql_client.Transport, std.tasks.Tasks, std.sys.Fs, std.sys.Clock } {
+    if case == "cancel" || case == "malformed" {
+        let op = sample_operation("42",3) ?? return ""
+        return watch_fault(op.request().to_owned(),op.reader().to_owned(),case,run)
+    }
+    if case != "lost" && case != "withheld" { return manual_fault(case,run) }
+    let op = store.update_user(.{ patch: .{ id: "42", nickname: .Null }, notify: .Value(false), note: .Value("") }) ?? return ""
+    watch_fault(op.request().to_owned(),op.reader().to_owned(),case,run)
+}

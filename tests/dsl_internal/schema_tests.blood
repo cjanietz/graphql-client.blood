@@ -48,7 +48,7 @@ fn named_dsl(t: Target, input: Schema) -> DslSchema fails { Stop } {
     let log = Log { name: t.name.clone(), limit: t.limits.issues }
     let a = analyze(t,sources,false,|_,_| { false },mut log)?
     let plan = reachable(t,sources,a,mut log)?
-    let names = allocate(t,mut plan)
+    let names = allocate_target(t,mut plan,mut a.operations,true,mut log)?
     let s = dsl_schema(t,a.schema.view(),mut log)?
     name_dsl(mut s,move names)
     move s

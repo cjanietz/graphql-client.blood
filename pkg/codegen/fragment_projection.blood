@@ -1,0 +1,141 @@
+namespace graphql_client_codegen
+
+// Use stable preorder positions within the detached copy for custom scalar
+// approvals. The registry numbers its templates in exactly the same order.
+priv fn number_sites(mut node: graphql.Node, mut next: u64) {
+    node.span = .Some(.{ start: next, end: next+1 })
+    next += 1
+    for child in mut node.children { number_sites(mut child,mut next) }
+}
+
+priv fn approvals(t: Target, doc: graphql.validate.ValidatedDocument, offsets: Vec<u64>,
+                  mut fragments: Vec<Fragment>, mut log: Log) fails { Stop } {
+    let literals = doc.unchecked_literals()
+    for i in 0..literals.len() {
+        let u = literals[i]
+        let .Some(span) = u.at.syntax().span else { fail Stop {} }
+        let lo = 0u64
+        let hi = offsets.len()
+        while lo+1 < hi {
+            let mid = lo + (hi-lo)/2
+            if offsets[mid] <= span.start { lo = mid } else { hi = mid }
+        }
+        let coordinate = if u.declaration is .Some(d) { d.coordinate() ?? "" } else { "" }
+        let options = graphql.print.Options { max_bytes: t.limits.output_bytes, max_depth: 64, max_issues: t.limits.issues }
+        let .Ok(text) = move graphql.print.value(u.at.syntax(),options) else {
+            log.issue("fragment","FRAGMENT_LITERAL","Cannot retain scalar literal",fragments[lo].site.clone())
+            fail Stop {}
+        }
+        fragments[lo].approved.push((span.start-offsets[lo],u.scalar.name().to_owned(),move coordinate,move text))
+    }
+}
+
+// A field on the actual query root lets the operation analyzer see exactly
+// the declared parent type, including a disconnected interface or union.
+// All probe queries share this private schema and one copy of each definition.
+priv fn probe_sources(t: Target, v: graphql.schema.SchemaView, sdl: str, fragments: Vec<Fragment>,
+                      mut budget: OpBudget, mut log: Log) -> (str,graphql.Node) fails { Stop, OutputLimit } {
+    let .Some(query) = v.root("query") else { fail Stop {} }
+    let text = Buffer { ns: "", left: t.limits.output_bytes }
+    text.put(sdl)?
+    text.put("extend type ${query.name()} {")?
+    let fields = Map.new<str,str>()
+    let next = 0u64
+    let root = graphql.Node { kind: .Document }
+    let opts = parser_options(t.limits)
+    opts.locations = false
+    opts.max_bytes = t.limits.output_bytes
+    for f in fragments {
+        budget.at = f.site.clone()
+        budget.spend(f.args.values.len()+1,"fragment probe",mut log)?
+        let field = if fields.lookup(f.condition) is .Some(key) { key.clone() } else {
+            let key = "_gql_projection_$next"
+            while v.field(query.name(),key).is_some() {
+                budget.spend(1,"fragment probe",mut log)?
+                next += 1
+                key = "_gql_projection_$next"
+            }
+            next += 1
+            text.put(" $key: ${f.condition}!")?
+            fields.insert(f.condition.clone(),key.clone())
+            move key
+        }
+        let doc = Buffer { ns: "", left: t.limits.output_bytes }
+        doc.put("query ${f.wire}")?
+        if !f.args.values.is_empty() {
+            doc.put("(")?
+            for a in f.args.values { doc.put(" $$${a.member.wire}: ${a.signature}")? }
+            doc.put(")")?
+        }
+        doc.put(" { $field { ...${f.wire} } }")?
+        let .Ok(tree) = move graphql.parse_with(doc.text,opts) else {
+            log.issue("fragment","FRAGMENT_QUERY","Cannot build the typed projection for ${f.wire}",f.site.clone())
+            fail Stop {}
+        }
+        root.children.append_move(move tree.root.children)
+    }
+    text.put(" }\n")?
+    for f in fragments { root.children.push(f.syntax.clone()) }
+    (move text.text,move root)
+}
+
+fn project_fragments(t: Target, v: graphql.schema.SchemaView, sdl: str, mut fragments: Vec<Fragment>,
+                     work: u64, mut log: Log) fails { Stop, OutputLimit } {
+    let budget = OpBudget { name: t.name.clone(), at: fragments[0].site.clone(), left: work }
+    let (text,root) = probe_sources(t,v,sdl,fragments,mut budget,mut log)?
+    let offsets: Vec<u64> = []
+    let next = 0u64
+    for definition in mut root.children {
+        if definition.kind == .FragmentDefinition {
+            offsets.push(next)
+            number_sites(mut definition,mut next)
+        }
+    }
+    let opts = parser_options(t.limits)
+    opts.max_bytes = t.limits.output_bytes
+    let inputs: Vec<graphql.SourceInput> = [.{ name: "schema.graphqls", text: move text }]
+    let parsed = match move graphql.load_sources(inputs,opts,log.limit) {
+        .Ok(value) => move value,
+        .Err(report) => { log.import_errors("fragment schema",report); fail Stop {} }
+    }
+    // Only the verified SDL and previously accepted fragment literals enter
+    // this pass. It cannot confer approval on any application-supplied value.
+    let owner = match move graphql.schema.compile(move parsed,.{
+        max_definitions: t.limits.work, max_work: t.limits.work, max_issues: log.limit, scalar_policy: .Opaque
+    }) {
+        .Ok(value) => move value,
+        .Err(report) => { log.import_errors("fragment schema",report); fail Stop {} }
+    }
+    let left = budget.left
+    let schema = owner.view()
+    let validated = match move graphql.validate.document(schema,.Detached(root),.{
+        max_work: left, max_spreads: left, max_field_pairs: left, max_issues: log.limit, scalar_policy: .Opaque
+    }) {
+        .Ok(value) => move value,
+        .Err(report) => {
+            log.import_errors("fragment validation",report)
+            for d in mut log.report.issues {
+                if d.stage == "fragment validation" { d.primary = fragments[0].site.clone() }
+            }
+            fail Stop {}
+        }
+    }
+    approvals(t,validated,offsets,mut fragments,mut log)?
+    for i in 0..fragments.len() {
+        let share = allowance(left,fragments.len(),i)
+        let options = graphql.analyze.Options { max_work: share, max_spreads: share,
+            max_records: share, max_issues: log.limit }
+        let plan = match move graphql.analyze.operation(validated,.Named(fragments[i].wire.clone()),options) {
+            .Ok(value) => move value,
+            .Err(report) => {
+                log.import_errors("fragment analysis",report)
+                for d in mut log.report.issues {
+                    if d.stage == "fragment analysis" { d.primary = fragments[i].site.clone() }
+                }
+                fail Stop {}
+            }
+        }
+        let model = retain_plan(plan,schema,share,mut log,.Some(fragments[i].site.clone()))?
+        fragments[i].projection = move model
+    }
+}

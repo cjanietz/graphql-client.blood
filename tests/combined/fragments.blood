@@ -1,0 +1,135 @@
+namespace sample
+
+test "combined fragments retain projections after all builders and inputs leave scope" {
+    let calls = 0u64
+    let op = {
+        let api = shop.Api.new()?
+        let count = shop.int_variable("first",3)
+        api.query("ProfileWithFragment") { q => q.user(.{ id: "42" }) { u =>
+            calls += 1
+            shop.select2(u.spread_user_fields(.{ first: 3 }),
+                         u.spread_user_fields_bound(.{ first: .Variable(count.clone()) }))
+        } }?
+    }
+    let file = shop.profile_with_fragment(.{ id: "42", first: 3 })?
+    let text = op.request().document()
+    assert text == file.request().document() && text.count("...UserFields") == 2 && text.count("fragment UserFields") == 1
+    assert op.request().variables() == std.json.Value.parse("{\"id\":\"42\",\"first\":3}")?
+    assert graphql_client_dsl.inspect(op.reader()).variables.len() == 2
+    let reply = graphql_client.RawReply.json("{\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":\"hello\"}]}}}")
+    for _ in 0..2 {
+        let response = graphql_client.decode_response(op,reply)?
+        let row: Option<(shop.UserFieldsFragment,shop.UserFieldsFragment)> = graphql_client.require_data(response)?.to_owned()
+        let .Some(pair) = move row else { assert false; return }
+        assert pair.0.name == "Ada" && pair.0.posts[0].title == "hello" && pair.0.label.is_none()
+        assert pair.1.name == "Ada" && pair.1.posts[0].title == "hello" && pair.1.label.is_none()
+    }
+    assert calls == 1
+}
+
+test "combined fragments reserve written names and skip only the disabled reader" {
+    let api = shop.Api.new()?
+    let op = api.query("Mix") { q => q.user(.{ id: "42" }) { u =>
+        shop.select3(u.posts(.{ first: 5 },"older") { p => p.title() },
+                     u.spread_user_fields(.{ first: 3 }),u.spread_user_fields(.{ first: 3 }).skip_if(true))
+    } }?
+    let vars = op.request().variables()
+    assert op.request().document().contains("older: posts(first: $$first_2)")
+    assert vars.get("first_2")? == std.json.Value.from_i64(5) && vars.get("first")? == std.json.Value.from_i64(3)
+    let obj = std.json.Value.parse("{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[],\"older\":[]}}")?
+    assert op.reader().read(obj)? is .Some((_,value,.Skipped)) && value.label.is_none()
+    let missing = std.json.Value.parse("{\"user\":{\"name\":\"Ada\",\"posts\":[],\"older\":[]}}")?
+    assert (try op.reader().read(missing)) is .Err(e) && e.path == [.Key("user"),.Key("label")] && e.actual.is_none()
+}
+
+test "combined fragments conflict or exceed binding limits before dispatch" {
+    let api = shop.Api.new()?
+    provide { graphql_client.Recording([]) } {
+        let out = try api.query("Conflict") { q => q.user(.{ id: "42" }) { u =>
+            shop.select2(u.spread_user_fields(.{ first: 3 }),u.spread_user_fields(.{ first: 58352 }))
+        } }
+        assert out is .Err(e) && e.code == "VARIABLE_CONFLICT" && e.variable == "first"
+            && e.path.contains("UserFields#2") && e.related.contains("UserFields#1") && !"$e".contains("58352")
+        let small = try api.query("Limited",.{ limits: .{ bindings: 1 } }) { q =>
+            q.user(.{ id: "42" }) { u => u.spread_user_fields(.{ first: 3 }) }
+        }
+        assert small is .Err(e) && e.code == "BINDINGS"
+        assert graphql_client.RecordingLog.request_count() == 0
+    }
+}
+
+test "combined fragments keep one leaf and separate referring operation defaults" {
+    let api = diamond.Api.new()?
+    let one = diamond.one(.{})?
+    let two = diamond.two(.{})?
+    assert one.request().document().contains("$$n: Int = 1") && two.request().document().contains("$$n: Int = 2")
+    assert one.request().variables() == std.json.Value.parse("{}")? && two.request().variables() == one.request().variables()
+    let previous = ""
+    for n in [3i32,9i32] {
+        let op = api.query("Named") { q => q.node { u => u.spread_card(.{ n }) } }?
+        let text = op.request().document()
+        assert previous.is_empty() || previous == text
+        assert text.contains("Named($$n: Int!)") && text.count("fragment Leaf") == 1 && text.count("...Leaf") == 2
+        assert text.contains("fragment Card on User { ...Left ...Right } fragment Left on User { ...Leaf } fragment Leaf on User")
+        assert op.request().variables() == std.json.Value.parse("{\"n\":$n}")?
+        let data = std.json.Value.parse("{\"node\":{\"label\":\"Ada\",\"list\":[\"ok\"]}}")?
+        assert op.reader().read(data)? is .Some(v) && v.label == "Ada" && v.list == ["ok"]
+        previous = text.to_owned()
+    }
+}
+
+test "combined fragments preserve approved and escaped literals" {
+    let api = literal.Api.new()?
+    let op = api.query("Echo") { q => q.spread_message() }?
+    assert op.request().document() == literal.echo()?.request().document()
+    assert op.request().document().contains("text: \"\\\"$$5\\\\Ω😊\", blob: \"approved\"")
+    assert op.reader().read(std.json.Value.parse("{\"echo\":\"\\\"$$5\\\\Ω😊\"}")?)?.echo == "\"$$5\\Ω😊"
+}
+
+test "combined fragments reuse an authored tag and retain common fields on a future type" {
+    let api = nodes.Api.new()?
+    let op = api.query("Read") { q =>
+        q.nodes { n => nodes.select2(n.typename("kind"),n.spread_info(.{ show: true })) }
+    }?
+    assert op.request().document().count("__typename") == 1 && op.request().document().contains("kind: __typename")
+    let obj = std.json.Value.parse("{\"nodes\":[{\"kind\":\"User\",\"id\":\"1\",\"name\":\"Ada\"},{\"kind\":\"Team\",\"id\":\"2\"}]}")?
+    let rows = op.reader().read(obj)?
+    assert rows[0].1 is .User(u) && u.name is .Present("Ada") && u.id == "1"
+    assert rows[1].1 is .Unknown { type_name, common } && type_name == "Team" && common.id == "2"
+    let grouped = api.query("More") { q =>
+        nodes.select2(q.spread_rows(.{ show: false }),q.found { f => f.spread_hit() })
+    }?
+    let raw = std.json.Value.parse("{\"nodes\":[{\"_gql_type\":\"User\",\"id\":\"1\"},{\"_gql_type\":\"Team\",\"id\":\"2\"}],\"found\":{\"_gql_type\":\"Team\"}}")?
+    let data = grouped.reader().read(raw)?
+    assert data.0.nodes[0] is .User(u) && u.name is .Skipped && u.id == "1"
+    assert data.0.nodes[1] is .Unknown { type_name, common } && type_name == "Team" && common.id == "2"
+    assert data.1 is .Unknown { type_name, .. } && type_name == "Team"
+    let missing = std.json.Value.parse("{\"nodes\":[{\"id\":\"1\"}]}")?
+    assert (try grouped.reader().read(missing)) is .Err(e) && e.path == [.Key("nodes"),.Index(0),.Key("_gql_type")]
+}
+
+test "combined fragments choose independent discriminator aliases at separate paths" {
+    let api = nodes.Api.new()?
+    let op = api.query("Two") { q =>
+        nodes.select2(q.nodes("left") { n => nodes.select2(n.id("_gql_type"),n.spread_info(.{ show: true })) },
+                      q.nodes("right") { n => n.spread_info(.{ show: true }) })
+    }?
+    let text = op.request().document()
+    assert text.contains("_gql_type_2: __typename") && text.contains("_gql_type: __typename") && text.count("fragment Info") == 1
+    let obj = std.json.Value.parse("{\"left\":[{\"_gql_type\":\"1\",\"_gql_type_2\":\"User\",\"name\":\"Ada\",\"id\":\"1\"}],\"right\":[{\"_gql_type\":\"Team\",\"id\":\"2\"}]}")?
+    let pair = op.reader().read(obj)?
+    assert pair.0[0].1 is .User(u) && u.id == "1" && u.name is .Present("Ada")
+    assert pair.1[0] is .Unknown { type_name, common } && type_name == "Team" && common.id == "2"
+}
+
+test "combined fragments reuse unconditional tags across sibling selection sets" {
+    let api = nodes.Api.new()?
+    let op = api.query("Mixed") { q =>
+        nodes.select2(q.nodes { n => n.typename("kind") },q.spread_rows(.{ show: true }))
+    }?
+    let text = op.request().document()
+    assert text.count("__typename") == 1 && text.contains("kind: __typename")
+    let obj = std.json.Value.parse("{\"nodes\":[{\"kind\":\"User\",\"id\":\"1\",\"name\":\"Ada\"}]}")?
+    let data = op.reader().read(obj)?
+    assert data.0 == ["User"] && data.1.nodes[0] is .User(u) && u.name is .Present("Ada")
+}

@@ -1,0 +1,214 @@
+namespace sample
+
+// Only this test host has filesystem access. Each captured source has a
+// separate wire observation, never used as generator input.
+fn save_capture(label: str, request: graphql_client.Request) needs { std.sys.Fs } fails { std.sys.IoError } {
+    save_document("exchange/$label.graphql",request)?
+    std.sys.write_text("exchange/$label.json",request.body())?
+}
+
+layer PrivateHeaders(token: str): graphql_client.Transport {
+    fn send(request: graphql_client.Request) -> graphql_client.RawReply fails { graphql_client.TransportError } {
+        let header = "Bearer $token"
+        if request.body().contains(token) || header != "Bearer credential-private" { fail .Unavailable }
+        graphql_client.RawReply.json("{\"data\":{\"user\":null}}")
+    }
+}
+
+test "capture Profile document, private options and renamed reader" {
+    let api = shop.Api.new()?
+    let file = shop.profile(.{ id: "42", first: 3 })?
+    let reply = graphql_client.RawReply.json(EXPECTED_REPLY)
+    let expected = std.json.Value.parse(EXPECTED_REQUEST)?
+    assert std.json.Value.parse(file.request().body())? == expected
+    let response = graphql_client.decode_response(file,reply)?
+    assert graphql_client.require_data(response)?.user is .Some(u) && u.name == "Ada" && u.label.is_none()
+        && u.posts.len() == 1 && u.posts[0].title == "hello"
+    assert check_states(file)?.user is .Some(u) && u.name == "Ada" && u.label.is_none() && u.posts[0].title == "hello"
+    let none = graphql_client.RawReply.json("{\"data\":{\"user\":null}}")
+    assert graphql_client.decode_response(file,none)?.data is .Value(x) && x.user.is_none()
+    for (key,id,first,alias) in [("profile","42",3i32,"label"),("private","a\"b\\λ",572i32,"label"),
+                                 ("alias","42",3i32,"display")] {
+        let options = graphql_client_dsl.Options {}
+        if key == "private" { options.extensions = .Some(std.json.Value.parse("{\"trace\":\"meta-private\"}")?) }
+        let op = api.query("Profile",move options) { q => q.user(.{ id: id.clone() }) { u =>
+            shop.select3(u.name(),u.nickname(alias),u.posts(.{ first }) { p => p.title() })
+        } }?
+        provide { std.sys.Host } { save_capture(key,op.request())? }
+        if key == "profile" {
+            assert std.json.Value.parse(op.request().body())? == expected
+            assert op.request().document().len() == 111
+            let data = graphql_client.decode_response(op,reply)?
+            assert graphql_client.require_data(data)? is .Some(("Ada",.None,posts)) && posts == ["hello"]
+            assert check_states(op)? is .Some(("Ada",.None,titles)) && titles == ["hello"]
+            assert graphql_client.decode_response(op,none)?.data is .Value(.None)
+        } else if key == "private" {
+            let other = shop.profile_with_options(.{ id: id.clone(), first },.{},.Some(std.json.Value.parse("{\"trace\":\"meta-private\"}")?))?
+            assert op.request().body() == other.request().body()
+            provide { PrivateHeaders("credential-private") } {
+                assert graphql_client.execute(op)?.data is .Value(.None)
+            }
+        } else {
+            assert (try graphql_client.decode_response(op,reply)) is .Err(.Model(m)) && m.detail.path == [.Key("user"),.Key("display")]
+            let renamed = graphql_client.RawReply.json(EXPECTED_REPLY.replace("\"label\"","\"display\""))
+            assert graphql_client.decode_response(op,renamed)?.data is .Value(.Some(("Ada",.None,_)))
+        }
+    }
+}
+
+test "capture repeated and nested named fragments with directives" {
+    let api = shop.Api.new()?
+    let cards = api.query("ProfileWithFragment") { q => q.user(.{ id: "42" }) { u =>
+        shop.select2(u.spread_user_fields(.{ first: 3 }),u.spread_user_fields(.{ first: 3 }))
+    } }?
+    let file = shop.profile_with_fragment(.{ id: "42", first: 3 })?
+    assert file.request().body() == cards.request().body()
+    let raw = graphql_client.RawReply.json(EXPECTED_REPLY)
+    let .Value(.Some(pair)) = graphql_client.decode_response(cards,raw)?.data else { assert false; return }
+    let .Value(result) = graphql_client.decode_response(file,raw)?.data else { assert false; return }
+    let .Some(u) = move result.user else { assert false; return }
+    assert u.name == "Ada" && u.label.is_none() && u.posts[0].title == "hello"
+    assert pair.0.name == u.name && pair.0.label == u.label && pair.0.posts[0].title == u.posts[0].title
+    assert pair.1.name == u.name && pair.1.label == u.label && pair.1.posts[0].title == u.posts[0].title
+    let tag = shop.string_variable("trace","private-trace")
+    let nested = api.query("Nested") { q =>
+        q.spread_rows(.{ show: true }).with_directive(shop.at_trace_bound(.{ label: .Variable(tag.clone()) }))
+    }?
+    let named = shop.nested(.{ trace: "private-trace", show: true })?
+    assert named.request().body() == nested.request().body()
+    let nodes = graphql_client.RawReply.json(NODE_REPLY)
+    let .Value(rows) = graphql_client.decode_response(nested,nodes)?.data else { assert false; return }
+    let .Value(items) = graphql_client.decode_response(named,nodes)?.data else { assert false; return }
+    assert rows.nodes[0] is .User(v) && v.id == "1" && v.name is .Present("Ada")
+    assert items.nodes[0] is .User(v) && v.id == "1" && v.name is .Present("Ada")
+    assert rows.nodes[1] is .Unknown { type_name, common } && type_name == "Team" && common.id == "2"
+    assert items.nodes[1] is .Unknown { type_name, common } && type_name == "Team" && common.id == "2"
+    provide { std.sys.Host } {
+        save_capture("cards",cards.request())?
+        save_capture("nested",nested.request())?
+    }
+}
+
+test "capture conditional nullable alias" {
+    let api = shop.Api.new()?
+    for show in [false,true] {
+        let op = api.query("Conditional") { q => q.user(.{ id: "42" }) { u =>
+            shop.select2(u.name(),u.nickname("label").include_if(show,.Some("show")))
+        } }?
+        let file = shop.conditional(.{ id: "42", show })?
+        assert file.request().body() == op.request().body()
+        let raw = if show { response_with("{\"user\":{\"name\":\"Ada\",\"label\":null}}") }
+                  else { graphql_client.RawReply.json("{\"data\":{\"user\":{\"name\":\"Ada\"}}}") }
+        let result = graphql_client.decode_response(op,raw)?
+        let record = graphql_client.decode_response(file,raw)?
+        let .Value(.Some(("Ada",value))) = result.data else { assert false; return }
+        let .Value(data) = record.data else { assert false; return }
+        let .Some(user) = data.user else { assert false; return }
+        assert user.name == "Ada"
+        if show {
+            assert value is .Present(.None) && user.label is .Present(.None)
+            context(result.errors,result.extensions,result.meta)
+            context(record.errors,record.extensions,record.meta)
+            provide { std.sys.Host } { save_capture("conditional",op.request())? }
+        } else { assert value is .Skipped && user.label is .Skipped }
+    }
+}
+
+test "capture shared input, OneOf and mapped scalar conversions" {
+    let api = shop.Api.new()?
+    let patch = shop.Patch { id: "42", nickname: .Null, notify: .Value(false), tags: .Value(["a","b"]),
+                             count: .Value(0), state: .Value(.On), at: .Value(.{ epoch: 7 }) }
+    let display = shop.Instant { epoch: 8 }
+    let by = shop.Lookup.Slug("ada")
+    let file = shop.write(.{ by: by.clone(), date: display.clone(), patch: patch.clone() })?
+    let op = api.mutation("Write") { m =>
+        m.write(.{ by: by.clone(), date: display.clone(), patch: patch.clone() }) { r => shop.select2(r.state(),r.at()) }
+    }?
+    let expected = "{\"by\":{\"slug\":\"ada\"},\"date\":\"d:8\",\"patch\":{\"at\":\"d:7\",\"count\":0,\"id\":\"42\",\"nickname\":null,\"notify\":false,\"state\":\"ON\",\"tags\":[\"a\",\"b\"]}}"
+    assert op.request().variables() == std.json.Value.parse(expected)? && op.request().body() == file.request().body()
+    let body = "{\"data\":{\"write\":{\"state\":\"PAUSED\",\"at\":\"d:9\"}}}"
+    let raw = graphql_client.RawReply.json(body)
+    let named = graphql_client.decode_response(file,raw)?
+    let projection = graphql_client.decode_response(op,raw)?
+    let row = graphql_client.require_data(named)?.write
+    assert row.state is .Unknown("PAUSED") && row.at.label == "d:9"
+    let pair = graphql_client.require_data(projection)?
+    assert pair.0 is .Unknown("PAUSED") && pair.1.label == "d:9"
+    let invalid = graphql_client.RawReply.json(body.replace("d:9","private-invalid"))
+    let .Err(.Model(a)) = try graphql_client.decode_response(file,invalid) else { assert false; return }
+    let .Err(.Model(b)) = try graphql_client.decode_response(op,invalid) else { assert false; return }
+    assert a.detail.path == [.Key("write"),.Key("at")] && a.detail.path == b.detail.path
+    assert a.detail.expected == "DateTime!" && b.detail.expected == "DateTime!" && a.detail.actual == .Some(.Str)
+        && b.detail.actual == .Some(.Str) && !"${b.detail}".contains("private-invalid")
+    provide { std.sys.Host } { save_capture("write",op.request())? }
+    provide { graphql_client.Recording([]) } {
+        for epoch in [-1i32,-2i32] {
+            let bad = shop.Patch { id: "private-id", at: .Value(.{ epoch }) }
+            let bad_file = try {
+                let built = shop.write(.{ by: by.clone(), date: display.clone(), patch: bad.clone() })?
+                let _ = graphql_client.execute(built)?
+                false
+            } catch {
+                shop.ConversionError { scalar, path } => scalar == "DateTime" && path == "variables.patch.at",
+                _ => ?
+            }
+            let rejected = try api.mutation("Write") { m =>
+                m.write(.{ by: by.clone(), date: display.clone(), patch: bad.clone() }) { r => r.state() }
+            }
+            assert bad_file && rejected is .Err(e) && e.stage == .Encoding && e.path == "write.patch.at" && !"$e".contains("private-id")
+        }
+        assert graphql_client.RecordingLog.request_count() == 0
+    }
+}
+
+test "capture UpdateUser with declaration defaults and independent omission" {
+    let api = shop.Api.new()?
+    let patch = shop.Patch { id: "42", nickname: .Null }
+    let notify = shop.boolean_variable("notify",false,.Some("true"))
+    let note = shop.string_nullable_variable("note",.Some(""),.Some("\"default\""))
+    let op = api.mutation("UpdateUser") { m =>
+        m.update_user_bound(.{ patch: .Direct(patch.clone()), notify: .Variable(notify.clone()),
+            note: .Variable(note.clone()) }) { u => shop.select2(u.id(),u.nickname()) }
+    }?
+    let file = shop.update_user(.{ patch: patch.clone(), notify: .Value(false), note: .Value("") })?
+    assert file.request().variables().len() == 3 && op.request().variables().len() == 3
+    for name in ["patch","notify","note"] { assert file.request().variables().get(name)? == op.request().variables().get(name)? }
+    assert op.request().document().contains("$$note: String = \"default\", $$notify: Boolean! = true")
+    let raw = graphql_client.RawReply.json("{\"data\":{\"updateUser\":{\"id\":\"42\",\"nickname\":null}}}")
+    assert graphql_client.decode_response(op,raw)?.data is .Value(("42",.None))
+    assert graphql_client.decode_response(file,raw)?.data is .Value(row) && row.update_user.id == "42" && row.update_user.nickname.is_none()
+    lost(op)
+    lost(file)
+    provide { std.sys.Host } { save_capture("update",op.request())? }
+    for p in [shop.Patch { id: "42" },shop.Patch { id: "42", tags: .Value([]), notify: .Value(false) }] {
+        let minimal = api.mutation("UpdateUser") { m => m.update_user(.{ patch: p.clone(), notify: true }) { u => u.id() } }?
+        let named = shop.update_user(.{ patch: p.clone(), notify: .Value(true) })?
+        assert minimal.request().variables().len() == 2 && named.request().variables().len() == 2
+        for key in ["patch","notify"] { assert minimal.request().variables().get(key)? == named.request().variables().get(key)? }
+    }
+}
+
+test "capture ordered repeated mutation, errors and one attempt per invocation" {
+    let api = shop.Api.new()?
+    for early in [false,true] {
+        let op = api.mutation("Order") { m =>
+            shop.select3(m.save("a").include_if(early,.Some("early")),m.erase("b"),m.save("a"))
+        }?
+        let named = shop.order(.{ early })?
+        assert op.request().body() == named.request().body()
+        assert op.request().document() == "mutation Order($$early: Boolean!) { a: save @include(if: $$early) b: erase a: save }"
+        let raw = graphql_client.RawReply.json("{\"data\":{\"a\":true,\"b\":false}}")
+        let .Value((first,false,true)) = graphql_client.decode_response(op,raw)?.data else { assert false; return }
+        if early { assert first is .Present(true) } else { assert first is .Skipped }
+        assert graphql_client.decode_response(named,raw)?.data is .Value(row) && row.a && !row.b
+        lost(op)
+        lost(named)
+        provide { std.sys.Host } { save_capture(if early { "order" } else { "late" },op.request())? }
+    }
+    provide { graphql_client.Recording([]) } {
+        let conflict = try api.mutation("Conflict") { m =>
+            shop.select2(m.save("a").include_if(true,.Some("early")),m.erase("b").skip_if(false,.Some("early")))
+        }
+        assert conflict is .Err(e) && e.code == "VARIABLE_CONFLICT" && graphql_client.RecordingLog.request_count() == 0
+    }
+}

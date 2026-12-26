@@ -1,0 +1,32 @@
+namespace sample
+
+// Adapted from html.blood's GraphQL directory example. See README.md and the repository LICENSE.
+priv fn load_people() -> Option<people.DirectoryData> needs { graphql_client.Transport } {
+    let query = people.directory() ?? return .None
+    let response = graphql_client.execute(query) ?? return .None
+    let data = graphql_client.require_data(response) ?? return .None
+    .Some(data.to_owned())
+}
+
+fn directory(search: str, profile: Option<str>) -> Result<html_dsl.Html, html_dsl.RenderError>
+    needs { graphql_client.Transport } {
+    let result = load_people()
+    html_dsl.fragment { h =>
+        let .Some(names) = result else { h.p("Directory unavailable"); return }
+        if profile is .Some(id) {
+            match id {
+                "ada" => h.h1(names.ada)
+                "jo" => h.h1(names.jo)
+                _ => h.p("Profile not found")
+            }
+            return
+        }
+        let ada = search.is_empty() || names.ada.contains(search)
+        let jo = search.is_empty() || names.jo.contains(search)
+        if !ada && !jo { h.p("No matches"); return }
+        h.ul { items =>
+            if ada { items.li_text(names.ada) }
+            if jo { items.li_text(names.jo) }
+        }
+    }
+}

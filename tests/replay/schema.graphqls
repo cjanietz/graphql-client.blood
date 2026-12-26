@@ -1,0 +1,15 @@
+directive @trace(label: String!) repeatable on FRAGMENT_DEFINITION | FRAGMENT_SPREAD
+interface Node { id: ID! }
+extend type User implements Node
+extend type Query { nodes: [Node!]! }
+
+scalar DateTime
+enum State { ON OFF }
+input Lookup @oneOf { id: ID slug: String }
+extend input Patch { state: State at: DateTime }
+type Receipt { state: State! at: DateTime! }
+extend type Mutation {
+  save: Boolean!
+  erase: Boolean!
+  write(by: Lookup!, date: DateTime!, patch: Patch!): Receipt!
+}

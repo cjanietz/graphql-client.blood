@@ -1,0 +1,11 @@
+type Query {
+  viewer: User
+  results(matrix: [[Int!]!]!): [User!]!
+  pet: Pet
+  find(key: Slug!): String
+}
+type User { id: ID! name: String other: String }
+union Pet = Dog | Cat
+type Dog { bark: String barkList: [String] }
+type Cat { meow: String loud: String! soundList: [String!] }
+scalar Slug

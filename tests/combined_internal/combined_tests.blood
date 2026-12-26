@@ -1,0 +1,162 @@
+namespace graphql_client_codegen
+
+fn combined_target() -> Target { .{ name: "shop", ns: "sample.shop", mode: .Both } }
+
+fn combined_sources(snapshot: bool = false) -> Sources {
+    let schema: Schema = if snapshot { .Snapshot(combined_json()) } else { .Sdl(combined_sdl()) }
+    .{ schema: move schema, documents: combined_docs() }
+}
+
+pub fn combined_fixture(label: str) -> Result<Generation,Report> {
+    let t = combined_target()
+    if label == "nodes" || label == "diamond" || label == "literal" || label == "admin" {
+        t.ns = "sample.$label"
+        t.name = label.clone()
+    }
+    if label == "diamond" { return generate(t,diamond_sources()) }
+    if label == "nodes" {
+        let s = for_fragments(
+            "interface Node { id: ID! } type User implements Node { id: ID! name: String! } union Found = User type Query { nodes: [Node!]! found: Found! }",
+            "query List($$show: Boolean!) { ...Rows found { ...Hit } } fragment Rows on Query { nodes { ...Info } } fragment Info on Node { id ... on User { ...Details } } fragment Details on User { name @include(if: $$show) } fragment Hit on Found { ... on User { name } }")
+        return generate(t,s)
+    }
+    if label == "literal" {
+        t.scalars.insert("Blob",.Opaque)
+        let s = for_fragments("scalar Blob type Query { echo(text: String!, blob: Blob): String! }",
+            "query Echo { ...Message } fragment Message on Query { echo(text: \"\\\"$$5\\\\Ω😊\", blob: \"approved\") }")
+        return generate_with(t,s,|k,v| { k == "Blob" && v.value == "approved" })
+    }
+    if label.starts_with("control") { t.mode = .Operations }
+    let s = combined_sources(label.ends_with("_json"))
+    if label == "shared" { return generate_shared(t,s) }
+    if label == "names" {
+        let long = "AnOperationWithALongName"
+        for _ in 0..6 { long.push("MoreThanOneHundredAndTwentyEight") }
+        s.documents.push(.{ name: "extra.graphql",
+            text: "query A_B { health } query aB { health } query $long { health } query Api { health }" })
+    }
+    generate(t,s)
+}
+
+test "combined single primary analysis for both representations" {
+    for saved in [false,true] {
+        let t = combined_target()
+        let s = combined_sources(saved)
+        let g = generate(t,s)?
+        assert g.files[0].path == "codecs.blood"
+        assert generate_shared(t,s)?.files.len() == 3
+    }
+}
+
+test "combined rejects invalid siblings with the original location" {
+    for (extra,code) in [
+        ("query Bad { missing }","UNKNOWN_FIELD"),
+        ("{ __typename }","ANONYMOUS_OPERATION"),
+        ("subscription Watch { __typename }","SUBSCRIPTION"),
+        ("query Bad { ... @defer { health } }","INCREMENTAL_DELIVERY"),
+        ("query Bad { health @stream }","INCREMENTAL_DELIVERY")
+    ] {
+        let s = combined_sources()
+        s.documents.push(.{ name: "z.graphql",text: "\n$extra" })
+        let .Err(report) = generate(combined_target(),s) else { assert false; return }
+        let d = report.issues[0]
+        assert d.code == code && d.target == "shop" && !d.stage.is_empty()
+        assert d.primary.source == "z.graphql" && d.primary.line == 2 && d.primary.column > 0
+    }
+}
+
+fn combined_models() -> Target {
+    let t = combined_target()
+    for name in ["DateTime","Metadata","Unused"] { t.scalars.insert(name.clone(),.Opaque) }
+    move t
+}
+
+fn combined_model_sources() -> Sources { .{ schema: .Sdl(codegen_sdl()), documents: codegen_docs() } }
+
+test "combined reachability reuses operation directions and extends only the missing directions" {
+    let t = combined_models()
+    let s = combined_model_sources()
+    let log = Log { name: t.name.clone(), limit: 10 }
+    let a = analyze_for(t,s,true,false,|_,_| { false },mut log)?
+    let plan = reachable(t,s,a,mut log)?
+    assert plan.types.len() == plan.ids.len()
+    assert plan.find("Patch").input.operation && !plan.find("PATCH").input.operation
+    assert plan.find("Lookup").shape == .Choice && plan.find("Filter").input.operation
+    assert plan.find("State").input.operation && plan.find("State").output.operation
+    assert plan.find("Priority").input.operation && !plan.find("Priority").output.operation
+    assert plan.find("Priority").output.used && plan.find("Unused").input.used
+    let files = generate(t,s)?.files
+    let text = ""
+    for f in files { text.push(f.text) }
+    for key in ["pub struct Filter {","pub enum Lookup {","pub enum StateInput {","pub enum State {",
+                "pub fn encode_date_time(","pub fn decode_date_time(","pub fn encode_patch("] {
+        assert text.count(key) == 1
+    }
+    let missing = combined_target()
+    missing.scalars.insert("DateTime",.Opaque)
+    missing.scalars.insert("Metadata",.Opaque)
+    assert generate(missing,s) is .Err(r) && r.issues[0].code == "MISSING_SCALAR"
+        && r.issues[0].message.contains("Unused") && !r.issues[0].primary.source.is_empty()
+    missing.mode = .Operations
+    assert generate(missing,s).is_ok()
+}
+
+test "combined unselected local codec cannot steal an operation identity" {
+    let schema = combined_sdl()
+    schema.push(.{ name: "extra.graphqls", text: "scalar DateTime extend type Query { today: DateTime }" })
+    let s = Sources { schema: .Sdl(move schema), documents: combined_docs() }
+    let t = combined_target()
+    t.scalars.insert("DateTime", .Typed { input: "ProfileData", output: "Date", encode: "write_date", decode: "read_date" })
+    let .Err(r) = generate(t,s) else { assert false; return }
+    assert r.issues[0].code == "CODEC_COLLISION" && r.issues[0].primary.pointer == "/scalars/DateTime"
+    assert r.issues[0].message.contains("ProfileData") && r.issues[0].message.contains("Qualify")
+    t.mode = .Operations
+    assert generate(t,s).is_ok()
+    t.mode = .Both
+    t.scalars.insert("DateTime", .Typed { input: "dates.ProfileData", output: "Date", encode: "write_date", decode: "read_date" })
+    assert generate(t,s).is_ok()
+}
+
+test "combined stable paths reserved against other methods and fragment stems" {
+    let names = Symbols {}
+    let paths = path_symbols()
+    let methods = Symbols {}
+    methods.assigned.insert("spread_user_id",true)
+    let files: Vec<str> = []
+    let long = "VeryLong"
+    for _ in 0..6 { long.push(long.clone()) }
+    for wire in ["userID","UserId","Package",long.clone()] {
+        let f = Fragment { wire: wire.clone(), site: .{}, condition: "User" }
+        name_fragment(mut f,mut methods,mut paths,mut names)
+        assert f.method != "spread_user_id" && fragment_path(f.file)
+        files.push(f.file.clone())
+    }
+    assert filenames_valid(files)
+}
+
+test "combined aggregate limits and byte identity across relocated sources" {
+    let t = combined_target()
+    let s = combined_sources()
+    let g = generate(t,s)?
+    let schema = combined_sdl()
+    schema.reverse()
+    for f in mut schema { f.name = "/other/${f.name}"; f.text = f.text.replace("\n","\r\n") }
+    s.schema = .Sdl(move schema)
+    s.documents.reverse()
+    for f in mut s.documents { f.name = "/other/${f.name}"; f.text = f.text.replace("\n","\r\n") }
+    t.limits.output_bytes = 0
+    for f in g.files { t.limits.output_bytes += f.text.len() }
+    let repeat = generate(t,s)?
+    assert repeat.files.len() == g.files.len()
+    for i in 0..repeat.files.len() {
+        assert repeat.files[i].path == g.files[i].path && repeat.files[i].text == g.files[i].text
+    }
+    t.limits.output_bytes -= 1
+    assert generate(t,s) is .Err(r) && r.issues[0].code == "OUTPUT_BYTES"
+    t.limits.issues = 0
+    assert generate(t,s) is .Err(r) && r.issues.is_empty() && r.truncated
+    t.limits.work = 73
+    let w = planning_work(t)
+    assert w.operations + w.types + w.selectors + w.fragments == 73
+    assert generate(t,s).is_err()
+}

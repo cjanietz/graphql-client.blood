@@ -1,0 +1,111 @@
+namespace graphql_client_codegen
+
+fn for_fragments(schema: str, doc: str) -> Sources {
+    .{ schema: .Sdl([.{ name: "schema.graphqls", text: schema.clone() }]),
+       documents: [.{ name: "operations.graphql", text: doc.clone() }] }
+}
+
+fn fragment_analysis(s: Sources) -> Analysis fails { Stop } {
+    let log = Log { name: "shop", limit: 10 }
+    analyze_for(combined_target(),s,true,false,|_,_|{ false },mut log)?
+}
+
+fn diamond_sources() -> Sources {
+    let s = for_fragments("type Query { node: User } type User { name: String! list(n: Int!): [String!]! }",
+        "query One($$n: Int = 1) { node { ...Card } } query Two($$n: Int = 2) { node { ...Card } }")
+    s.documents.push(.{ name: "card.graphql", text: "fragment Card on User { ...Left ...Right }" })
+    s.documents.push(.{ name: "sides.graphql", text: "fragment Left on User { ...Leaf } fragment Right on User { ...Leaf }" })
+    s.documents.push(.{ name: "leaf.graphql", text: "fragment Leaf on User { label: name list(n: $$n) }" })
+    move s
+}
+
+test "combined owned closure preserves origins, aliases, edges and independent defaults" {
+    let a = fragment_analysis(diamond_sources())?
+    assert a.fragments.len() == 4 && a.fragments[0].wire == "Card" && a.fragments[0].site.source == "card.graphql"
+    assert a.fragments[0].uses.len() == 2 && a.fragments[0].uses[0].name == "Left" && a.fragments[0].uses[1].name == "Right"
+    let leaf = a.fragments[1]
+    assert leaf.wire == "Leaf" && leaf.syntax.kind == .FragmentDefinition
+    assert leaf.uses[0].at.origin is .Source { name, .. } && name == "leaf.graphql"
+    for f in a.fragments {
+        assert f.args.values.len() == 1 && f.args.values[0].member.wire == "n"
+        assert f.args.values[0].member.required && f.args.values[0].signature == "Int!"
+    }
+    assert a.operations[0].client.document.contains("$$n: Int = 1")
+    assert a.operations[1].client.document.contains("$$n: Int = 2")
+}
+
+test "combined reject invalid fragment graphs before generation" {
+    for (doc,code) in [
+        ("fragment Card on User { name }","DUPLICATE_FRAGMENT"),
+        ("fragment Other on User { name }","UNUSED_FRAGMENT"),
+        ("fragment Leaf on User { ...Lost }","UNKNOWN_FRAGMENT"),
+        ("fragment Leaf on User { ...Card }","FRAGMENT_CYCLE")
+    ] {
+        let s = diamond_sources()
+        if doc.starts_with("fragment Leaf") { let _ = s.documents.try_pop() }
+        s.documents.push(.{ name: "z.graphql", text: doc.clone() })
+        let .Err(report) = generate(combined_target(),s) else { assert false; return }
+        let found = for d in report.issues {
+            if d.code == code && d.primary.line == 1 && !d.primary.source.is_empty() {
+                if code == "DUPLICATE_FRAGMENT" { assert !d.related.is_empty() }
+                break true
+            }
+        } else { false }
+        assert found
+    }
+}
+
+test "combined fragment positions retain OneOf, nested list and directive constraints" {
+    let s = for_fragments("input By @oneOf { id: ID } type Query { rows(keys: [[Int!]!], by: By): Boolean! }",
+        "query Q($$keys: [[Int!]!], $$id: ID!, $$ok: Boolean!) { ...F } fragment F on Query { rows(keys: $$keys, by: { id: $$id }) @include(if: $$ok) }")
+    let a = fragment_analysis(s)?
+    let args = a.fragments[0].args.values
+    assert args.len() == 3 && args[0].signature == "[[Int!]!]" && args[0].member.nullable
+    assert args[1].signature == "ID!" && args[1].member.required
+    assert args[2].signature == "Boolean!" && args[2].member.wire == "ok"
+}
+
+test "combined opaque variables require consistent declarations across operations" {
+    let t = combined_target()
+    t.scalars.insert("Blob",.Opaque)
+    t.allow_unchecked_literals = ["Blob"]
+    let s = for_fragments("scalar Blob type Query { use(value: Blob): ID }",
+        "query A($$v: ID) { ...F } query B($$v: String) { ...F } fragment F on Query { use(value: { key: $$v }) }")
+    let .Err(r) = generate(t,s) else { assert false; return }
+    let found = for d in r.issues {
+        if d.code == "FRAGMENT_VARIABLE" { break d.related.len() == 2 }
+    } else { false }
+    assert found
+}
+
+fn fragment_schema(s: Sources) -> DslSchema fails { Stop,OutputLimit } {
+    let a = fragment_analysis(s)?
+    let log = Log { name: "shop", limit: 10 }
+    project_schema(combined_target(),a.schema.view(),Symbols {},mut log,move a.fragments,a.fragment_work)?
+}
+
+test "combined isolated fragment projection ignores siblings and preserves guards" {
+    let s = for_fragments(
+        "type Query { current: User _gql_projection_0: String } type User { id: ID! name: String! email: String! }",
+        "query Q($$show: Boolean!) { current { ...Card email name } } fragment Card on User { key:id name @include(if: $$show) }")
+    let target = fragment_schema(s)?
+    let record = target.fragments[0].projection
+    assert record.root == "User" && record.models.len() == 1
+    assert record.models[0].fields.len() == 2 && record.models[0].fields[0].member.wire == "key"
+    assert record.models[0].fields[1].guard >= 2 && record.predicates.nodes[0].variable == "show"
+    assert !target.sdl.contains("_gql_projection_1")
+    for f in generate(combined_target(),s)?.files { assert !f.text.contains("_gql_projection_1") }
+}
+
+test "combined abstract fragment condition not exposed by the query root" {
+    let s = for_fragments(
+        "interface Node { id: ID! } type User implements Node { id: ID! name: String! } type Query { viewer: User! }",
+        "query Q { viewer { ...Info } } fragment Info on Node { id ... on User { name } }")
+    let target = fragment_schema(s)?
+    let record = target.fragments[0].projection
+    assert record.root == "Node" && record.models[0].abstract_type
+    assert record.models[0].variants[0].wire == "User"
+    let .Some(future) = record.models[0].fallback else { assert false; return }
+    assert record.models[future].fields.len() == 1 && record.models[future].fields[0].member.wire == "id"
+    assert !target.sdl.contains("_gql_projection_")
+}

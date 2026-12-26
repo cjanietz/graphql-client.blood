@@ -1,0 +1,33 @@
+namespace profile_server
+
+struct DirectoryResolver { keys: Vec<str> = [] }
+
+impl graphql_server.Resolver<str> for DirectoryResolver {
+    fn resolve(mut people: Self, first: str, binding: u64, key: str, parent: graphql.Node,
+               args: graphql_server.Variables) -> Result<Option<graphql.Node>, graphql_server.Problem> {
+        people.keys.push(key.clone())
+        if first.is_empty() { return .Err(.{ message: "private resolver error" }) }
+        match key {
+            "ada" => .Ok(.Some(graphql_server.string_value(first)))
+            "jo" => .Ok(.Some(graphql_server.string_value("Jo")))
+            _ => .Ok(.None)
+        }
+    }
+}
+
+test "directory resolve observed query" {
+    provide { std.sys.Host } {
+        let sdl = std.sys.Fs.read_text("schema.graphqls")?
+        let request = std.json.decode<Incoming>(std.sys.Fs.read_text("request.json")?)?
+        let .Ok(schema) = graphql_server.compile_schema(sdl) else { assert false; return }
+        let .Ok(query) = graphql_server.prepare(schema,request.query) else { assert false; return }
+        let .Some(vars) = graphql_server.json_variables(request.variables) else { assert false; return }
+        let resolver = DirectoryResolver {}
+        let ok = graphql_server.execute(schema,query,"",request.operationName,vars,"<A&B>",mut resolver)
+        assert ok.errors.is_empty() && resolver.keys == ["ada","jo"]
+        std.sys.write_text("response.json",graphql_server.response_json(ok))?
+        let bad = graphql_server.execute(schema,query,"",request.operationName,vars,"",mut resolver)
+        assert !bad.errors.is_empty()
+        std.sys.write_text("error.json",graphql_server.response_json(bad))?
+    }
+}

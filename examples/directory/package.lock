@@ -1,0 +1,11 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "html_dsl"
+      url: "https://github.com/cjanietz/html.blood.git"
+      version: "1.0.0"
+      commit: "efd3496f52cb9e13389539e2801ebef62eeca510"
+      hash: "blake3:4679d5a327bec4ee473fd441d75fd714e2a452789adafc53782800fb78107c17"
+    }
+  ]
+}

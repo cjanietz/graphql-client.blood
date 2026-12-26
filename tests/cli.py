@@ -83,11 +83,13 @@ def command_checks(cli, root):
                  ("generate", SHARED, "--config", CONFIG, "--config", CONFIG),
                  ("generate", SHARED, "--target", "unknown")]:
         cli.call(root, *args, status=2, readonly=root, expect=("usage",))
-    configure(root, target(mode="both", documents=["unused.graphql"]))
+    (root / "q.graphql").write_text("query Q { id }")
+    configure(root, target(mode="both", documents=["q.graphql"], out="generated/all"))
+    cli.call(root, "check", status=1, readonly=root, expect=("full drift", "dsl/api.blood", "operations/q.blood"))
+    cli.call(root, "generate", expect=("shop full generated",))
     for verb in ("generate", "check"):
-        cli.call(root, verb, status=2, readonly=root, expect=("unavailable", SHARED))
         cli.call(root.parent, verb, "--config", str(config), "--target", "shop",
-                 status=2, readonly=root, expect=("unavailable", SHARED))
+                 readonly=root, expect=("shop full current",))
     for other in ("generated/shop", "./generated//shop/", "generated/shop/child",
                   "generated", "GENERATED/Shop"):
         configure(root, target(), target("admin", out=other))
@@ -304,15 +306,14 @@ def operation_checks(cli, root, direct):
         if direct:
             require(current == sources(direct / (label + "_json")), f"{label}: snapshot differs from library")
 
-    unavailable = target("later", mode="both", schema=["schema/introspection.json"],
-                         documents=["operations/**/*.graphql"])
-    configure(app, dict(shop, schema=["schema/introspection.json"]), unavailable)
+    later = target("later", mode="both", schema=["schema/introspection.json"],
+                   documents=["operations/**/*.graphql"])
+    configure(app, dict(shop, schema=["schema/introspection.json"]), later)
     for verb in ("generate", "check"):
-        cli.call(root, verb, *args, status=2, readonly=app, expect=("later", "unavailable", SHARED))
         cli.call(root, verb, *args, "--target", "shop", readonly=app, expect=("shop full current",))
+    cli.call(root, "check", *args, status=1, readonly=app, expect=("later full drift", "shop full current"))
     cli.call(root, "generate", *args, SHARED, "--target", "later", expect=("later shared",))
     cli.call(root, "check", *args, SHARED, readonly=app, expect=("later shared current", "shop shared current"))
-    configure(app, dict(shop, schema=["schema/introspection.json"]), dict(unavailable, mode="dsl", documents=[]))
     cli.call(root, "generate", *args, expect=("later full generated", "shop full current"))
     cli.call(root, "check", *args, readonly=app, expect=("later full current", "shop full current"))
 
@@ -354,13 +355,14 @@ def last_good_operations(cli, root, mode):
     require(lock.read_bytes() == original, f"Last good consumer {mode}: lockfile changed")
 
 
-def verify_cli(dest, direct=None, operations=None, selectors=None):
+def verify_cli(dest, direct=None, operations=None, selectors=None, combined=None):
+    from combined_publication import combined_checks
     from dsl_publication import dsl_checks, last_good_selectors
     copy_workspace(dest)
     shutil.copytree(ROOT / ".blood/pkgs", dest / ".blood/pkgs")
     run(dest, "blood", "check")
     for mode in ("debug", "release"):
-        required_suite(dest, "CLI inventory", mode, "blood_gql.cli ", 5)
+        required_suite(dest, "CLI inventory", mode, "blood_gql.cli ", 7)
         exe = dest / f"blood-gql-{mode}"
         build_cli(dest, exe, mode)
         runner = Runner(exe)
@@ -371,11 +373,12 @@ def verify_cli(dest, direct=None, operations=None, selectors=None):
         nested_package(runner, dest / mode / "nested", mode)
         operation_checks(runner, dest / mode / "operations", operations)
         dsl_checks(runner, dest / mode / "selectors", selectors)
+        combined_checks(runner, dest / mode / "combined", combined)
         last_good_operations(runner, dest / mode / "last-good", mode)
         last_good_selectors(runner, dest / mode / "last-good-selectors", mode)
         if direct:
             direct_parity(runner, dest / mode / "parity", direct)
-        process_count("CLI", mode, runner.count, 154 if direct else 142)
+        process_count("CLI", mode, runner.count, 163 if direct else 151)
 
 
 if __name__ == "__main__":

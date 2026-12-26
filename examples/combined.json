@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "targets": [
+    {
+      "name": "store",
+      "namespace": "sample.store",
+      "mode": "both",
+      "schema": ["combined/schema/*.graphqls", "dates.graphqls"],
+      "documents": ["combined/operations/**/*.graphql", "dates.graphql"],
+      "out": "generated/store",
+      "scalars": {
+        "DateTime": {
+          "input": "Instant",
+          "output": "DisplayTime",
+          "encode": "write_date",
+          "decode": "read_date"
+        }
+      }
+    }
+  ]
+}

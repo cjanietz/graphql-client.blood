@@ -1,10 +1,16 @@
 namespace graphql_client_codegen
 
+priv fn child_init(unit: Executable) -> str {
+    if unit.tag_paths.is_empty() { return if unit.flags.is_empty() { "{}" } else { "{ flags: reader.flags }" } }
+    let flags = if unit.flags.is_empty() { "" } else { "flags: reader.flags, " }
+    "{ ${flags}tags: reader.tags.clone() }"
+}
+
 // Compose the reader from the leaf outwards, in exactly the same order as
 // the result type. Each runtime wrapper contributes its own diagnostic path.
 priv fn reader_expression(unit: Executable, f: Selected) -> str {
     let m = f.member
-    let init = if unit.flags.is_empty() { "{}" } else { "{ flags: reader.flags }" }
+    let init = child_init(unit)
     let expr = if f.child is .Some(id) { "${unit.models[id].reader} $init" }
                else if unit.leaf_ids.lookup(m.named_type) is .Some(id) { "${unit.leaves[id].reader} {}" }
                else { "graphql_client.${spelling(m.named_type,true)}Reader {}" }
@@ -18,8 +24,12 @@ priv fn reader_expression(unit: Executable, f: Selected) -> str {
     move expr
 }
 
-priv fn reader_start(reader: str, data: str, wire: str, flags: str, mut b: Buffer) fails { OutputLimit } {
+priv fn reader_start(reader: str, data: str, wire: str, flags: str, mut b: Buffer, tags: bool = false) fails { OutputLimit } {
     let members = if flags.is_empty() { "" } else { " priv flags: $flags " }
+    if tags {
+        if !members.is_empty() { members.push(",") }
+        members.push(" priv tags: Vec<str> = [] ")
+    }
     b.put("\npub struct $reader {$members}\n")?
     b.put("\nimpl graphql_client.Reader<$data> for $reader {\n")?
     b.put("    fn expected(reader: Self) -> str { ${quote("$wire!")} }\n")?
@@ -43,11 +53,15 @@ fn emit_readers(plan: Plan, unit: Executable, mut b: Buffer) fails { OutputLimit
         emit_leaf_reader(plan,leaf.wire,leaf.reader,mut b)?
     }
     for model in unit.models {
-        reader_start(model.reader,model.name,model.wire,unit.flags,mut b)?
+        reader_start(model.reader,model.name,model.wire,unit.flags,mut b,!unit.tag_paths.is_empty())?
         b.put("        if !data.is_object() { fail graphql_client.mismatch(reader.expected(), data) }\n")?
         if model.fallback is .Some(id) {
-            let init = if unit.flags.is_empty() { "{}" } else { "{ flags: reader.flags }" }
-            b.put("        let tag: str = graphql_client.field(data, ${quote(model.tag)}, graphql_client.StringReader {})?\n")?
+            let init = child_init(unit)
+            let key = if model.tag_slot is .Some(index) {
+                b.put("        let .Some(alias) = reader.tags.get_cloned($index) else { fail graphql_client.mismatch(reader.expected(),data) }\n")?
+                "alias"
+            } else { quote(model.tag) }
+            b.put("        let tag: str = graphql_client.field(data, $key, graphql_client.StringReader {})?\n")?
             b.put("        match tag {\n")?
             for v in model.variants {
                 let reader = unit.models[v.model].reader

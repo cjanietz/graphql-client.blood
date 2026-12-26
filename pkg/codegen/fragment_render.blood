@@ -1,0 +1,97 @@
+namespace graphql_client_codegen
+
+// Preserve the parser's decoded constants, roles and selection order. The
+// generated application constructs these templates once with its Api, without
+// a parser call, source labels, offsets or interpolated document text.
+priv fn emit_node(n: graphql.Node, mut b: Buffer) fails { OutputLimit } {
+    let kind = "${n.kind}".replace("Kind.","")
+    let role = "${n.role}".replace("Role.","")
+    b.put(".{ kind: .$kind, role: .$role")?
+    if !n.value.is_empty() { b.put(", value: ${quote(n.value)}")? }
+    if n.block { b.put(", block: true")? }
+    if !n.children.is_empty() {
+        b.put(", children: [")?
+        for i in 0..n.children.len() {
+            if i > 0 { b.put(",")? }
+            b.put("\n        ")?
+            emit_node(n.children[i],mut b)?
+        }
+        b.put("]")?
+    }
+    b.put(" }")?
+}
+
+priv fn emit_definition(f: Fragment, mut b: Buffer) fails { OutputLimit } {
+    b.put("\nfn ${f.definition_fn}() -> graphql_client_dsl.Fragment {\n    .{ definition: " )?
+    emit_node(f.syntax,mut b)?
+    b.put(",\n       tags: [")?
+    for i in 0..f.projection.tag_paths.len() {
+        if i > 0 { b.put(",")? }
+        b.put(quote(f.projection.tag_paths[i]))?
+    }
+    b.put("], approved: [")?
+    for i in 0..f.approved.len() {
+        if i > 0 { b.put(",")? }
+        let a = f.approved[i]
+        b.put("(${a.0},${quote(a.1)},${quote(a.2)},${quote(a.3)})")?
+    }
+    b.put("] }\n}\n")?
+}
+
+priv fn emit_fragment_flags(unit: Executable, mut b: Buffer) fails { OutputLimit } {
+    for i in 0..unit.predicates.nodes.len() {
+        let n = unit.predicates.nodes[i]
+        let expr = match n.kind {
+            .True => "true", .False => "false",
+            .Variable => "args.condition(${quote(n.variable)})",
+            .Not => "!${operand(n.a)}",
+            .And => "${operand(n.a)} && ${operand(n.b)}",
+            .Or => "${operand(n.a)} || ${operand(n.b)}"
+        }
+        b.put("    let g${i+2} = $expr\n")?
+    }
+    b.put("    let flags = ${unit.flags} { " )?
+    for i in 0..unit.predicates.nodes.len() {
+        if i > 0 { b.put(", ")? }
+        b.put("g${i+2}")?
+    }
+    b.put(" }\n")?
+}
+
+priv fn emit_spread(scope: str, f: Fragment, bound: bool, mut b: Buffer) fails { OutputLimit } {
+    let args = f.args
+    let method = if bound { f.bound.clone() } else { f.method.clone() }
+    let inputs = if bound { args.bindings.clone() } else { args.record.clone() }
+    let encode = if bound { args.bind.clone() } else { args.encode.clone() }
+    let param = if args.values.is_empty() { "" } else { ", value: $inputs" }
+    let reader = f.projection.models[0].reader
+    b.put("\npub fn $scope.$method(scope: $scope$param)\n")?
+    b.put("    -> graphql_client_dsl.Pick<$scope,${f.record},graphql_client_dsl.Spread<$reader>> {\n")?
+    if args.values.is_empty() { b.put("    let args = graphql_client_dsl.Arguments.empty()\n")? }
+    else { b.put("    let args = $encode(value)\n")? }
+    let init = if f.projection.flags.is_empty() { "{}" } else {
+        emit_fragment_flags(f.projection,mut b)?
+        "{ flags }"
+    }
+    b.put("    graphql_client_dsl.spread(scope, ${quote(f.condition)}, ${quote(f.wire)}, scope.limits,\n")?
+    b.put("        move args, $reader $init)\n}\n")?
+}
+
+fn emit_fragment(s: DslSchema, f: Fragment, plan: Plan, mut b: Buffer) fails { OutputLimit } {
+    let scope = s.lookup(f.condition).scope
+    emit_definition(f,mut b)?
+    emit_arguments(f.args,plan,mut b,true)?
+    emit_records(plan,f.projection,mut b)?
+    emit_readers(plan,f.projection,mut b)?
+    let reader = f.projection.models[0].reader
+    b.put("\nimpl graphql_client_dsl.BindTags for $reader {")?
+    if !f.projection.tag_paths.is_empty() {
+        b.put("\n    fn bind_tags(mut reader: Self, keys: Vec<str>, mut cursor: u64) {\n")?
+        b.put("        for _ in 0..${f.projection.tag_paths.len()} {\n")?
+        b.put("            if cursor >= keys.len() { cursor = keys.len()+1; return }\n")?
+        b.put("            reader.tags.push(keys[cursor].clone())\n            cursor += 1\n        }\n    }\n")?
+    }
+    b.put("}\n")?
+    emit_spread(scope,f,false,mut b)?
+    if !f.args.values.is_empty() { emit_spread(scope,f,true,mut b)? }
+}

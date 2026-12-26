@@ -6,21 +6,32 @@ fn digest(text: str) -> str {
     "blake3:${std.enc.hex_32(std.hash.blake3(text))}"
 }
 
+@derive(Copy, Eq)
+enum Scope { Shared, Operations, Dsl, Both }
+
+fn Scope.label(scope: Scope) -> str {
+    match scope { .Shared => "shared", .Operations => "full", .Dsl => "dsl", .Both => "both" }
+}
+
+fn Scope.allows(stored: Scope, requested: Scope) -> bool {
+    requested == .Shared || requested == .Both || stored == .Shared || stored == requested
+}
+
 struct Ownership {
-    full: bool = false
-    dsl: bool = false
+    scope: Scope = .Shared
     hashes: Map<str,str> = Map.new<str,str>()
 }
 
-priv fn role(path: str) -> str {
+fn role(path: str) -> str {
+    if path.starts_with("fragments/") { return "fragment" }
     if path.starts_with("dsl/") { return "dsl" }
     if path.starts_with("operations/") { "operation" } else { "shared" }
 }
 
 fn inventory(item: Prepared) -> str {
     let target = std.json.encode(item.name)
-    let output = if item.full {
-        let scope = if item.dsl { "dsl" } else { "full" }
+    let output = if item.scope != .Shared {
+        let scope = item.scope.label()
         "{\"version\":2,\"target\":$target,\"scope\":\"$scope\",\"generator\":1,\"printer\":${graphql_client_codegen.printer_version()},\"files\":["
     } else {
         "{\"version\":1,\"target\":$target,\"scope\":\"shared\",\"generator\":1,\"files\":["
@@ -31,7 +42,7 @@ fn inventory(item: Prepared) -> str {
     for i in order {
         let file = item.files[i]
         if comma { output.push(",") }
-        let extra = if item.full { "\"role\":\"${role(file.path)}\"," } else { "" }
+        let extra = if item.scope != .Shared { "\"role\":\"${role(file.path)}\"," } else { "" }
         output.push("\n  {\"path\":${std.json.encode(file.path)},$extra\"hash\":\"${digest(file.text)}\"}")
         comma = true
     }
@@ -57,18 +68,24 @@ priv fn valid_hash(hash: str) -> bool {
         && std.enc.is_lower_hex(hex)
 }
 
-fn parse_inventory(text: str, target: str, dsl: bool = false) -> Ownership fails { Problem } {
+fn parse_inventory(text: str, target: str) -> Ownership fails { Problem } {
     let name = inventory_name()
     let v = graphql_client_codegen.metadata_json(text) ?? fail problem(target,name,"malformed ownership inventory")
-    let scope = if dsl { "dsl" } else { "full" }
-    let full = version(v,"version",2) && count_fields(v,6) && string(v,"scope") == scope
-        && version(v,"printer",graphql_client_codegen.printer_version())
-    let shared = version(v,"version",1) && count_fields(v,5) && string(v,"scope") == "shared"
-    if (!full && !shared) || !version(v,"generator",1) || string(v,"target") != target {
+    let scope: Scope = match string(v,"scope") {
+        "shared" => .Shared, "full" => .Operations, "dsl" => .Dsl, "both" => .Both,
+        _ => fail problem(target,name,"unknown ownership inventory scope")
+    }
+    let full = scope != .Shared
+    let supported = if full {
+        version(v,"version",2) && count_fields(v,6) && version(v,"printer",graphql_client_codegen.printer_version())
+    } else { version(v,"version",1) && count_fields(v,5) }
+    if !supported || !version(v,"generator",1) || string(v,"target") != target {
         fail problem(target,name,"foreign or unsupported ownership inventory")
     }
     let paths = graphql_client_codegen.shared_paths()
-    let owned = Ownership { full, dsl: full && dsl }
+    let owned = Ownership { scope }
+    let wants_operations = scope == .Operations || scope == .Both
+    let wants_dsl = scope == .Dsl || scope == .Both
     let .Some(list) = v.get_view("files") else { fail problem(target,name,"expected an ownership files array") }
     let .List { items } = list else { fail problem(target,name,"expected an ownership files array") }
     let previous = ""
@@ -77,20 +94,21 @@ fn parse_inventory(text: str, target: str, dsl: bool = false) -> Ownership fails
         let item = items.get(i)
         let path = string(item,"path")
         let hash = string(item,"hash")
-        let operation = full && !dsl && graphql_client_codegen.operation_path(path)
-        let selector = full && dsl && graphql_client_codegen.dsl_path(path)
+        let operation = wants_operations && graphql_client_codegen.operation_path(path)
+        let selector = wants_dsl && graphql_client_codegen.dsl_path(path)
+        let fragment = scope == .Both && graphql_client_codegen.fragment_path(path)
         let metadata = if full { count_fields(item,3) && string(item,"role") == role(path) }
                        else { count_fields(item,2) }
-        if !metadata || (!operation && !selector && !paths.contains(path)) || !valid_hash(hash)
-            || owned.hashes.contains(path) || (full && previous.cmp(path) != .Less) {
-            fail problem(target,name,"invalid or duplicate ownership entry at /files/$i")
+        if !metadata || (!operation && !selector && !fragment && !paths.contains(path)) || !valid_hash(hash)
+            || owned.hashes.contains(path) || previous.cmp(path) != .Less {
+            fail problem(target,name,"invalid or duplicate ownership entry in inventory at /files/$i")
         }
         if operation { operations += 1 }
         previous = path.clone()
         owned.hashes.insert(move path,move hash)
     }
-    if full && !dsl && operations == 0 { fail problem(target,name,"missing operation ownership entries") }
-    if full && dsl {
+    if wants_operations && operations == 0 { fail problem(target,name,"missing operation ownership entries") }
+    if wants_dsl {
         for path in ["dsl/api.blood","dsl/schema.blood","dsl/selections.blood"] {
             if !owned.hashes.contains(path) { fail problem(target,name,"missing DSL ownership entry $path") }
         }

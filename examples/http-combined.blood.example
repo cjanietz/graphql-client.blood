@@ -1,0 +1,28 @@
+namespace sample
+
+test "HTTP example generated factory and fragment with partial data" {
+    let api = store.Api.new()?
+    let field = api.query("Card") { q => q.user(.{ id: "42" }) { u => u.spread_user_fields(.{ first: 3 }) } }?
+    let file = store.profile(.{ id: "42", first: 3 })?
+    let headers = http.ClientHeaders.new()
+    headers.append("Content-Type","application/graphql-response+json")?
+    let data = "{\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":\"hello\"}]}}"
+    let text = "$data,\"errors\":[{\"message\":\"hidden\",\"path\":[\"user\",\"label\"]}]}"
+    let stub = http.ClientStubConfig { default_reply: .Some(.Ok {
+        status: 200, headers: move headers, body: std.bytes.of_str(text)
+    }) }
+    let token = "dummy-token"
+    provide { http.Client.Stub(move stub), http.Client.Bearer(token.clone()),
+              graphql_client_http.Adapter(.{ endpoint: "https://example.test/graphql" }) } {
+        let named = graphql_client.execute(file)?
+        let selected = graphql_client.execute(field)?
+        assert named.data is .Value(x) && x.user is .Some(user) && user.name == "Ada" && user.label.is_none()
+        assert selected.data is .Value(.Some(card)) && card.posts[0].title == "hello" && card.label.is_none()
+        assert named.errors[0].path == [.Key("user"),.Key("label")] && selected.errors[0].path == named.errors[0].path
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2 && http.ClientStubCtrl.open_body_count() == 0
+        assert sent[0].body is .Json { data } && data == file.request().body() && !data.contains(token)
+        assert sent[1].body is .Json { data } && data == field.request().body() && !data.contains(token)
+        for request in sent { assert request.headers.get("Authorization") == .Some("Bearer $token") }
+    }
+}

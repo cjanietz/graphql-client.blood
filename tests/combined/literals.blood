@@ -1,0 +1,20 @@
+namespace sample.literal
+
+test "combined literal approval is specific to its declaration and its value" {
+    let source = "scalar Blob type Query { echo(text: String!, blob: Blob): String! }"
+    let original = definition_message()
+    let args = original.definition.children[2].children[0].children
+    assert args[1].children[1].value == "\"$$5\\Ω😊"
+    for change in ["value","site","declaration","absent"] {
+        let f = original.clone()
+        if change == "value" {
+            f.definition.children[2].children[0].children[2].children[1].value = "changed"
+        } else if change == "site" { f.approved[0].0 -= 1 }
+        else if change == "declaration" { f.approved[0].2 = "Query.other(blob:)" }
+        else { f.approved = [] }
+        let schema = graphql_client_dsl.load_schema(source,[],.{},[move f])?
+        let api = Api { schema: move schema }
+        let bad = try api.query("Echo") { q => q.spread_message() }
+        assert bad is .Err(e) && e.stage == .Validate
+    }
+}

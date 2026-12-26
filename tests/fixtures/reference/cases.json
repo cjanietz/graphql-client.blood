@@ -1,0 +1,16 @@
+{
+  "repeated": "query Repeated { viewer { ...Card ...Card } } fragment Card on User { label: name }",
+  "nested": "query Nested($show: Boolean!) { viewer { ...Card } } fragment Card on User { ...Details name @include(if: $show) } fragment Details on User { identity: id }",
+  "distinctAliases": "query Alias { viewer { a: name b: other } }",
+  "ordered": "query Order { viewer { b: other a: name } }",
+  "merged": "query Merge($show: Boolean!) { viewer { id } viewer @include(if: $show) { name } }",
+  "wrappers": "query Lists($matrix: [[Int!]!]!) { rows: results(matrix: $matrix) { id } }",
+  "disjoint": "query Pet { pet { __typename ... on Dog { sound: bark } ... on Cat { sound: meow } } }",
+  "aliasConflict": "query Clash { viewer { label: name } viewer { label: other } }",
+  "fragmentConflict": "query Clash { viewer { ...One ...Two } } fragment One on User { n: name } fragment Two on User { n: other }",
+  "scalarWrappers": "query Clash { pet { ... on Dog { sound: bark } ... on Cat { sound: loud } } }",
+  "listWrappers": "query Clash { pet { ... on Dog { sound: barkList } ... on Cat { sound: soundList } } }",
+  "weakVariable": "query Lists($matrix: [[Int]!]!) { results(matrix: $matrix) { id } }",
+  "cycle": "query Loop { viewer { ...Ring } } fragment Ring on User { ...Ring }",
+  "scalarLiteral": "query Scalar { find(key: \"abc\") }"
+}

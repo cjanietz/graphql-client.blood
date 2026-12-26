@@ -118,8 +118,7 @@ priv fn names(s: Sources) -> Vec<str> {
     try {
         let a = analyze_for(t,s,true,false,|_, _| { false },mut log)?
         let plan = reachable(t,s,a,mut log)?
-        let symbols = allocate(t,mut plan)
-        name_operations(mut a.operations,mut symbols)
+        let _ = allocate_target(t,mut plan,mut a.operations,true,mut log)?
         let paths: Vec<str> = []
         let declared = Map.new<str,bool>()
         for op in a.operations {

@@ -37,7 +37,7 @@ priv fn validation(run: str) -> str needs { graphql_client.Transport } {
     ""
 }
 
-priv fn cancel_after_receipt(op: graphql_client.Operation<u64, Probe>, run: str) -> bool
+priv fn cancel_after_receipt<T,R: graphql_client.Reader<T>>(op: graphql_client.Operation<T,R>, run: str) -> bool
         needs { graphql_client.Transport, std.tasks.Tasks, std.sys.Fs, std.sys.Clock } {
     scope {
         let token = std.tasks.scope_token()
@@ -60,7 +60,7 @@ priv fn cancel_after_receipt(op: graphql_client.Operation<u64, Probe>, run: str)
     }
 }
 
-priv fn fault(case: str, run: str) -> str
+fn manual_fault(case: str, run: str) -> str
         needs { graphql_client.Transport, std.tasks.Tasks, std.sys.Fs, std.sys.Clock } {
     let write = case == "lost" || case == "withheld"
     let parts = if write {
@@ -69,7 +69,29 @@ priv fn fault(case: str, run: str) -> str
         graphql_client.RequestParts { name: "Probe", document: "query Probe { ok }",
             limits: .{ reply_bytes: if case == "chunked" { 10 } else { 1024 } } }
     }
-    let .Ok(op) = try probe(move parts) else { return "" }
+    let .Ok(req) = try graphql_client.encode_request(move parts) else { return "" }
+    let probe = Probe { count: std.sync.Atomic.new(0u64) }
+    watch_fault(move req,move probe,case,run)
+}
+
+struct Counted<R> {
+    inner: R
+    reads: std.sync.Atomic<u64>
+}
+
+impl<T,R: graphql_client.Reader<T>> graphql_client.Reader<T> for Counted<R> {
+    fn read(reader: Self, data: std.json.Value) -> T fails { graphql_client.DecodeError } {
+        let _ = reader.reads.fetch_add(1,.Relaxed)
+        reader.inner.read(data)?
+    }
+}
+
+priv fn measured<R>(reader: Counted<R>) -> u64 { reader.reads.load(.Relaxed) }
+
+fn watch_fault<T,R: graphql_client.Reader<T>>(move request: graphql_client.Request, move reader: R, case: str, run: str) -> str
+        needs { graphql_client.Transport, std.tasks.Tasks, std.sys.Fs, std.sys.Clock } {
+    let count = Counted { inner: move reader, reads: std.sync.Atomic.new(0u64) }
+    let op: graphql_client.Operation<T,Counted<R>> = graphql_client.operation(move request,move count)
     let start = std.sys.Clock.now()
     let category = if case == "cancel" {
         if !cancel_after_receipt(op, run) { return "" }
@@ -86,7 +108,7 @@ priv fn fault(case: str, run: str) -> str
         }
     }
     let elapsed = (std.sys.Clock.now() - start) / 1_000_000
-    "\"category\":\"$category\",\"reads\":${read_count(op.reader())},\"elapsed_ms\":$elapsed"
+    "\"category\":\"$category\",\"reads\":${measured(op.reader())},\"elapsed_ms\":$elapsed"
 }
 
 priv fn exchange(case: str, run: str) -> str

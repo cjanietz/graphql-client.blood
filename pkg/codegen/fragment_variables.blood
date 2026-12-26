@@ -1,0 +1,107 @@
+namespace graphql_client_codegen
+
+// A variable inside an opaque scalar may lack a typed position. In that case
+// the declarations of all referring operations must give the same answer.
+struct FragmentConstraint {
+    value: Option<Member> = .None
+    first: Site = .{}
+}
+
+fn member_signature(m: Member) -> str {
+    let text = m.named_type.clone()
+    let i = m.items.len()
+    while i > 0 {
+        i -= 1
+        if !m.items[i] { text.push("!") }
+        text = "[$text]"
+    }
+    if !m.nullable { text.push("!") }
+    move text
+}
+
+fn collect_constraints(plan: graphql.analyze.OperationPlan, mut graph: FragmentGraph, mut log: Log)
+    fails { Stop } {
+    let vars = plan.variables()
+    for i in 0..vars.len() {
+        let .Some(v) = vars.at(i) else { continue }
+        graph.work.spend(v.use_count(),"fragment uses",mut log)?
+        for j in 0..v.use_count() {
+            let .Some(u) = v.use_at(j) else { continue }
+            let .Some(id) = graph.positions.lookup(usage_key(u.site().origin())) else { continue }
+            let expected = u.expected_type()
+            let typ = expected ?? v.type_ref()
+            let value = typed_member(v.name().to_owned(),!typ.nullable(),typ)
+            if u.one_of_member() { value.nullable = false; value.required = true }
+            if graph.constraints[id].value is .Some(prior) {
+                if expected.is_none() && member_signature(prior) != member_signature(value) {
+                    log.record(.{ target: log.name.clone(), stage: "fragment", code: "FRAGMENT_VARIABLE",
+                        message: "Ambiguous declaration for ${v.name()} inside an opaque scalar",
+                        primary: located(v.definition()), related: [graph.constraints[id].first.clone(),located(u.site())] })
+                    fail Stop {}
+                }
+                continue
+            }
+            graph.constraints[id] = .{ value: .Some(move value), first: located(v.definition()) }
+        }
+    }
+}
+
+priv fn merge_constraint(mut out: Member, other: Member, at: Site, mut log: Log) fails { Stop } {
+    if out.named_type != other.named_type || out.items.len() != other.items.len() {
+        log.issue("fragment","FRAGMENT_VARIABLE","Conflicting type positions for ${out.wire}",at.clone())
+        fail Stop {}
+    }
+    out.nullable = out.nullable && other.nullable
+    out.required = !out.nullable
+    for i in 0..out.items.len() { out.items[i] = out.items[i] && other.items[i] }
+}
+
+// The document validator has already rejected cycles and missing definitions.
+// Traverse each reachable definition once per selector in first-use order.
+priv fn fragment_args(root: u64, graph: FragmentGraph, sources: Sources, mut budget: OpBudget, mut log: Log)
+    -> DslArguments fails { Stop } {
+    let args = DslArguments {}
+    let ids = Map.new<str,u64>()
+    let seen = Map.new<str,bool>()
+    let stack: Vec<(u64,u64)> = [(root,0)]
+    while stack.try_pop() is .Some(frame) {
+        let (id,offset) = frame
+        let f = graph.items[id]
+        if offset == 0 {
+            if seen.contains(f.wire) { continue }
+            seen.insert(f.wire.clone(),true)
+        }
+        if offset == f.uses.len() { continue }
+        budget.spend(1,"fragment closure",mut log)?
+        let use = f.uses[offset]
+        stack.push((id,offset+1))
+        if use.spread {
+            let .Some(next) = graph.ids.lookup(use.name) else { fail Stop {} }
+            stack.push((next,0))
+            continue
+        }
+        let .Some(pos) = graph.positions.lookup(usage_key(use.at.origin)) else { fail Stop {} }
+        let .Some(m) = graph.constraints[pos].value else {
+            log.issue("fragment","FRAGMENT_VARIABLE","Missing variable type for ${use.name}",use.at.resolve(sources))
+            fail Stop {}
+        }
+        if ids.lookup(use.name) is .Some(slot) {
+            merge_constraint(mut args.values[slot].member,m,f.site,mut log)?
+        } else {
+            ids.insert(use.name.clone(),args.values.len())
+            args.values.push(.{ member: m.clone() })
+        }
+    }
+    for a in mut args.values { a.signature = member_signature(a.member) }
+    move args
+}
+
+fn bind_fragments(mut graph: FragmentGraph, sources: Sources, mut log: Log) fails { Stop } {
+    let budget = graph.work.clone()
+    for i in 0..graph.items.len() {
+        budget.at = graph.items[i].site.clone()
+        let args = fragment_args(i,graph,sources,mut budget,mut log)?
+        graph.items[i].args = move args
+    }
+    graph.work = move budget
+}

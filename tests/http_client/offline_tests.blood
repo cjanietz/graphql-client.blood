@@ -9,9 +9,10 @@ priv fn scripted(status: u16, text: str) -> http.ClientStubConfig fails { http.I
     .{ default_reply: .Some(.Ok { status, headers: move headers, body: std.bytes.of_str(text) }) }
 }
 
-priv fn observe(stage: str, request: str, user: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+priv fn observe(stage: str, request: str, raw: graphql_client.RawReply, user: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let run = std.sys.Fs.read_text("exchange/$stage.id")?
-    let evidence = "{\"run\":\"$run\",\"request\":$request,\"result\":{\"data\":{\"user\":$user}}}"
+    let reply = raw.body.clone().into_str()?
+    let evidence = "{\"run\":\"$run\",\"request\":$request,\"reply\":$reply,\"result\":{\"data\":{\"user\":$user}}}"
     std.sys.write_text("exchange/$stage.json", evidence)?
 }
 
@@ -22,21 +23,23 @@ test "HTTP consumer Profile independently records and posts the checked operatio
             let direct = graphql_client.decode_response(op, graphql_client.RawReply.json(SUCCESS))?
             check_ada(graphql_client.require_data(direct)?)
             let recorded = provide { graphql_client.Recording([.Ok(graphql_client.RawReply.json(SUCCESS))]) } {
-                let out = graphql_client.execute(op)?
+                let raw = graphql_client.Transport.send(op.request())?
+                let out = graphql_client.decode_response(op,raw)?
                 let log = graphql_client.RecordingLog.requests()
                 assert log.len() == 1 && log[0].body() == op.request().body()
-                observe("recording-$case_name", log[0].body(), observed(graphql_client.require_data(out)?))?
+                observe("recording-$case_name", log[0].body(), raw, observed(graphql_client.require_data(out)?))?
                 out
             }
             let received = provide {
                 http.Client.Stub(scripted(200, SUCCESS)?), graphql_client_http.Adapter(.{ endpoint: ENDPOINT })
             } {
-                let out = graphql_client.execute(op)?
+                let raw = graphql_client.Transport.send(op.request())?
+                let out = graphql_client.decode_response(op,raw)?
                 let log = http.ClientStubCtrl.requests()
                 assert log.len() == 1 && log[0].method == .Post && http.ClientStubCtrl.open_body_count() == 0
                 let .Json { data } = log[0].body else { assert false; return }
                 assert data == op.request().body()
-                observe("stub-$case_name", data, observed(graphql_client.require_data(out)?))?
+                observe("stub-$case_name", data, raw, observed(graphql_client.require_data(out)?))?
                 out
             }
             check_ada(graphql_client.require_data(recorded)?)
@@ -61,7 +64,7 @@ test "HTTP consumer preserves the original generated query with nested extension
             let .Json { data } = log[0].body else { assert false; return }
             assert data == request.body()
             let out = graphql_client.decode_response(op, raw)?
-            observe("stub-extended", data, observed(graphql_client.require_data(out)?))?
+            observe("stub-extended", data, raw, observed(graphql_client.require_data(out)?))?
         }
     }
 }

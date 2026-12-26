@@ -22,25 +22,30 @@ fn spelling(s: str, pascal: bool) -> str {
     move result
 }
 
-struct Symbols { assigned: Map<str, bool> = Map.new<str, bool>() }
+struct Symbols {
+    assigned: Map<str, bool> = Map.new<str, bool>()
+    external: Map<str, bool> = Map.new<str, bool>()
+}
 
 fn Symbols.take(mut s: Symbols, preferred: str, coordinate: str, role: str) -> str {
     let candidate = preferred.clone()
-    if reserved(candidate) || s.assigned.contains(candidate) {
+    if candidate.len() > 128 || reserved(candidate) || s.assigned.contains(candidate) {
         let key = "$coordinate/$role"
         let digest = std.enc.hex_32(std.hash.blake3(std.bytes.of_str(key)))
         let width = 8u64
         while width <= 64 {
             let .Some(suffix) = digest.get_view(0,width) else { break }
-            candidate = "${preferred}_$suffix"
+            // Blood identifiers are ASCII and at most 128 bytes, including
+            // any disambiguator. Leave the GraphQL spelling untouched.
+            let prefix = preferred.get_view(0,127-width) ?? preferred.clone()
+            candidate = "${prefix}_$suffix"
             if !s.assigned.contains(candidate) { break }
             width += 4
         }
-        // Even colliding full digests leave an injective fallback.
-        if s.assigned.contains(candidate) {
-            let exact = std.enc.hex_str(std.bytes.of_str(key))
-            candidate = "${preferred}__gql_$exact"
-            while s.assigned.contains(candidate) { candidate.push("_") }
+        let next = 0u64
+        while s.assigned.contains(candidate) {
+            candidate = "gql_${digest}_$next"
+            next += 1
         }
     }
     s.assigned.insert(candidate.clone(),true)
@@ -87,7 +92,44 @@ priv fn name_members(mut d: Definition) {
     }
 }
 
-fn allocate(t: Target, mut plan: Plan) -> Symbols {
+// Preserve the two independent directions of a leaf. Only names visible
+// to the standalone operation generator can influence operation spelling.
+priv fn name_directions(mut plan: Plan, t: Target, operations: bool, mut symbols: Symbols) {
+    for i in 0..plan.types.len() {
+        let wire = plan.types[i].wire.clone()
+        let shape = plan.types[i].shape
+        if plan.types[i].input.used && plan.types[i].input.operation == operations {
+            name_direction(t,mut symbols,wire,shape,true,mut plan.types[i].input)
+        }
+        if plan.types[i].output.used && plan.types[i].output.operation == operations {
+            name_direction(t,mut symbols,wire,shape,false,mut plan.types[i].output)
+        }
+    }
+}
+
+priv fn reserve_codecs(t: Target, plan: Plan, extra: bool, mut symbols: Symbols, mut log: Log) fails { Stop } {
+    for d in plan.types {
+        if d.shape != .Scalar { continue }
+        let later = t.mode == .Both && !d.input.operation && !d.output.operation
+        if later != extra { continue }
+        let .Some(.Typed { input, output, encode, decode }) = t.scalars.get_view(d.wire) else { continue }
+        for path in [input.clone(),output.clone(),encode.clone(),decode.clone()] {
+            let local = path.strip_prefix("${t.ns}.") ?? path.clone()
+            if local.contains(".") { continue }
+            if extra && symbols.assigned.contains(local) && !symbols.external.contains(local) {
+                log.issue("names","CODEC_COLLISION",
+                    "Scalar ${d.wire} uses $local reserved by file operations. Qualify the mapping with a different namespace.",
+                    .{ pointer: "/scalars/${d.wire}" })
+                fail Stop {}
+            }
+            symbols.external.insert(local.clone(),true)
+            symbols.assigned.insert(move local,true)
+        }
+    }
+}
+
+fn allocate_target(t: Target, mut plan: Plan, mut ops: Vec<Dependencies>, full: bool, mut log: Log)
+    -> Symbols fails { Stop } {
     let symbols = Symbols {}
     for helper in ["ConversionError","Option","Result","Vec","Box","Map","Input","Defaulted",
                    "Set","StringBuilder","Reader","PathSegment","GraphqlClient"] {
@@ -95,29 +137,13 @@ fn allocate(t: Target, mut plan: Plan) -> Symbols {
     }
     plan.types.sort_by { a, b => a.wire.cmp(b.wire) }
     for i in 0..plan.types.len() {
-        let wire = plan.types[i].wire
-        plan.ids.insert(wire.clone(),i)
-        // A local codec called read_date must not get shadowed by the
-        // generated scalar helper. Only reserve mappings this plan reaches.
-        if plan.types[i].shape == .Scalar && t.scalars.get_view(wire) is .Some(.Typed { input, output, encode, decode }) {
-            for path in [input.clone(),output.clone(),encode.clone(),decode.clone()] {
-                let local = path.strip_prefix("${t.ns}.") ?? path.clone()
-                if !local.contains(".") { symbols.assigned.insert(local.clone(),true) }
-            }
-        }
+        plan.ids.insert(plan.types[i].wire.clone(),i)
         name_members(mut plan.types[i])
     }
-    for priority in [true,false] {
-        for i in 0..plan.types.len() {
-            let wire = plan.types[i].wire.clone()
-            let shape = plan.types[i].shape
-            if plan.types[i].input.used && plan.types[i].input.operation == priority {
-                name_direction(t,mut symbols,wire,shape,true,mut plan.types[i].input)
-            }
-            if plan.types[i].output.used && plan.types[i].output.operation == priority {
-                name_direction(t,mut symbols,wire,shape,false,mut plan.types[i].output)
-            }
-        }
-    }
+    reserve_codecs(t,plan,false,mut symbols,mut log)?
+    name_directions(mut plan,t,true,mut symbols)
+    if t.mode == .Both || (full && t.mode == .Operations) { name_operations(mut ops,mut symbols) }
+    if t.mode == .Both { reserve_codecs(t,plan,true,mut symbols,mut log)? }
+    name_directions(mut plan,t,false,mut symbols)
     move symbols
 }

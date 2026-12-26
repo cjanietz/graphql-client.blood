@@ -1,0 +1,17 @@
+namespace sample.store
+
+// This example service uses a nonnegative integer for DateTime on the wire.
+pub struct Instant { seconds: i32 }
+pub struct DisplayTime { label: str }
+
+fn write_date(value: Instant) -> Option<std.json.Value> {
+    if value.seconds < 0 { return .None }
+    .Some(std.json.Value.from_i64(value.seconds.to_i64()))
+}
+
+fn read_date(data: std.json.Value) -> Option<DisplayTime> {
+    if data.as_i64() is .Some(seconds) && seconds >= 0 {
+        return .Some(.{ label: "$seconds s" })
+    }
+    .None
+}

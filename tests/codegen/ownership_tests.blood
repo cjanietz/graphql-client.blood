@@ -35,7 +35,9 @@ test "owned codegen scope is distinct from reachability mode" {
         if mode == .Dsl { inputs.documents = [] }
         assert graphql_client_codegen.generate_shared(target,inputs) is .Ok(output) && output.files.len() == 1
         if mode == .Both {
-            assert graphql_client_codegen.generate(target,inputs) is .Err(e) && e.issues[0].code == "UNAVAILABLE_EMITTER"
+            let both = graphql_client_codegen.generate(target,inputs)?
+            assert both.files[0].path == "dsl/api.blood"
+            assert both.files[both.files.len()-2].path == "operations/id.blood"
         } else if mode == .Dsl {
             assert graphql_client_codegen.generate(target,inputs) is .Ok(dsl) && dsl.files[0].path == "dsl/api.blood"
         }

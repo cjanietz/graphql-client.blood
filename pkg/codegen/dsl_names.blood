@@ -68,6 +68,7 @@ priv fn scope_names(mut d: DslType, mut names: DslNames) {
             argument_names(mut field.args,argument_prefix,coordinate,mut names)
         }
     }
+    d.methods = move methods
 }
 
 fn executable_directive(d: DslDirective) -> bool {
@@ -97,7 +98,8 @@ fn name_dsl(mut s: DslSchema, move symbols: Symbols) {
         }
     }
     for i in 0..s.directives.len() {
-        if !executable_directive(s.directives[i]) { continue }
+        if !executable_directive(s.directives[i])
+            && (s.fragments.is_empty() || !s.directives[i].locations.contains("FRAGMENT_SPREAD")) { continue }
         let wire = s.directives[i].wire
         let coordinate = "@$wire"
         let name = names.symbols.take("at_${spelling(wire,false)}",coordinate,"directive")
@@ -107,6 +109,14 @@ fn name_dsl(mut s: DslSchema, move symbols: Symbols) {
         let prefix = "${spelling(wire,true)}Directive"
         s.directives[i].method = move name
         argument_names(mut s.directives[i].args,prefix,coordinate,mut names)
+    }
+    let paths = path_symbols()
+    for fragment in mut s.fragments {
+        let .Some(id) = s.ids.lookup(fragment.condition) else { assert false; continue }
+        name_fragment(mut fragment,mut s.types[id].methods,mut paths,mut names.symbols)
+        let wire = fragment.wire.clone()
+        let prefix = fragment.record.clone()
+        argument_names(mut fragment.args,prefix,"...${wire}",mut names)
     }
     s.variables = move names.variables
 }

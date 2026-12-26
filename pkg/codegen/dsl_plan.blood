@@ -40,6 +40,7 @@ struct DslType {
     file: str = ""
     typename: str = ""
     reader: str = ""
+    methods: Symbols = .{}
 }
 
 struct DslDirective {
@@ -57,6 +58,7 @@ struct DslVariable {
 }
 
 struct DslSchema {
+    fragments: Vec<Fragment> = []
     roots: Vec<(str,str)> = []
     types: Vec<DslType> = []
     ids: Map<str,u64> = Map.new<str,u64>()
@@ -142,7 +144,7 @@ priv fn type_of(v: graphql.schema.SchemaView, d: graphql.schema.Declaration, t: 
 }
 
 fn dsl_schema(t: Target, v: graphql.schema.SchemaView, mut log: Log) -> DslSchema fails { Stop } {
-    let budget = OpBudget { name: t.name.clone(), at: .{}, left: t.limits.work }
+    let budget = OpBudget { name: t.name.clone(), at: .{}, left: planning_work(t).selectors }
     let s = DslSchema {}
     for kind in ["query","mutation","subscription"] {
         if v.root(kind) is .Some(root) { s.roots.push((kind.clone(),root.name().to_owned())) }

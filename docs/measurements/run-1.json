@@ -1,0 +1,786 @@
+{
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "machine": "arm64",
+  "blood": "blood 0.0.20 (#9858feae, store vintage #c0ae8ad1)",
+  "source_sha256": "6385303a8c8f11fa60955699f3f479c548f3412f0e358e3d71ab46251031cb95",
+  "protocol": {
+    "mode": "release",
+    "warmup_processes": 1,
+    "measured_processes": 5,
+    "operations_per_phase": 200,
+    "runtime_summary": "median",
+    "build_samples": 1
+  },
+  "workloads": {
+    "0-operations": {
+      "scopes": 0,
+      "output": {
+        "shared": {
+          "files": 1,
+          "bytes": 1019
+        },
+        "operations": {
+          "files": 1,
+          "bytes": 3081
+        },
+        "dsl": {
+          "files": 0,
+          "bytes": 0
+        },
+        "fragments": {
+          "files": 0,
+          "bytes": 0
+        }
+      },
+      "generation": {
+        "seconds": 0.057153458,
+        "peak_mib": 3.734375
+      },
+      "compilation": {
+        "seconds": 1.131495,
+        "peak_mib": 690.34375
+      },
+      "verified": {
+        "factory/Profile": {
+          "wire_sha256": "4e74cf0ee7cf49a27c47fe2aba3f3757f690c69cb6251e2fffcd351f11c83428",
+          "result": "Ada:hello"
+        }
+      },
+      "init_ms": null,
+      "median": {
+        "factory/Profile/build_us": 0.34875,
+        "factory/Profile/replies_per_s": 1491146.3187325257
+      },
+      "samples": [
+        {
+          "factory/Profile/build_us": 0.340415,
+          "factory/Profile/replies_per_s": 1549882.9838347204
+        },
+        {
+          "factory/Profile/build_us": 1.349795,
+          "factory/Profile/replies_per_s": 706818.6798040698
+        },
+        {
+          "factory/Profile/build_us": 0.33458499999999997,
+          "factory/Profile/replies_per_s": 1521884.7020149752
+        },
+        {
+          "factory/Profile/build_us": 0.35270999999999997,
+          "factory/Profile/replies_per_s": 1477377.6546629732
+        },
+        {
+          "factory/Profile/build_us": 0.34875,
+          "factory/Profile/replies_per_s": 1491146.3187325257
+        }
+      ]
+    },
+    "0-dsl": {
+      "scopes": 3,
+      "output": {
+        "shared": {
+          "files": 1,
+          "bytes": 1019
+        },
+        "operations": {
+          "files": 0,
+          "bytes": 0
+        },
+        "dsl": {
+          "files": 8,
+          "bytes": 12375
+        },
+        "fragments": {
+          "files": 0,
+          "bytes": 0
+        }
+      },
+      "generation": {
+        "seconds": 0.005892916,
+        "peak_mib": 4.0
+      },
+      "compilation": {
+        "seconds": 1.950356709,
+        "peak_mib": 712.921875
+      },
+      "verified": {
+        "selector/Profile": {
+          "wire_sha256": "4e74cf0ee7cf49a27c47fe2aba3f3757f690c69cb6251e2fffcd351f11c83428",
+          "result": "Ada:hello"
+        }
+      },
+      "init_ms": 0.121292,
+      "median": {
+        "init_ms": 0.121292,
+        "selector/Profile/build_us": 12.791459999999999,
+        "selector/Profile/replies_per_s": 1398601.3986013986
+      },
+      "samples": [
+        {
+          "init_ms": 0.126292,
+          "selector/Profile/build_us": 12.93521,
+          "selector/Profile/replies_per_s": 1398601.3986013986
+        },
+        {
+          "init_ms": 0.12675,
+          "selector/Profile/build_us": 13.183959999999999,
+          "selector/Profile/replies_per_s": 1375752.3645743767
+        },
+        {
+          "init_ms": 0.121292,
+          "selector/Profile/build_us": 12.791459999999999,
+          "selector/Profile/replies_per_s": 1398200.5159359905
+        },
+        {
+          "init_ms": 0.114667,
+          "selector/Profile/build_us": 12.704165000000001,
+          "selector/Profile/replies_per_s": 1418017.3281717503
+        },
+        {
+          "init_ms": 0.109,
+          "selector/Profile/build_us": 12.11521,
+          "selector/Profile/replies_per_s": 1454111.864825761
+        }
+      ]
+    },
+    "0-both": {
+      "scopes": 3,
+      "output": {
+        "shared": {
+          "files": 1,
+          "bytes": 1019
+        },
+        "operations": {
+          "files": 1,
+          "bytes": 3081
+        },
+        "dsl": {
+          "files": 8,
+          "bytes": 12375
+        },
+        "fragments": {
+          "files": 0,
+          "bytes": 0
+        }
+      },
+      "generation": {
+        "seconds": 0.006745041,
+        "peak_mib": 4.078125
+      },
+      "compilation": {
+        "seconds": 1.770293042,
+        "peak_mib": 705.625
+      },
+      "verified": {
+        "factory/Profile": {
+          "wire_sha256": "4e74cf0ee7cf49a27c47fe2aba3f3757f690c69cb6251e2fffcd351f11c83428",
+          "result": "Ada:hello"
+        },
+        "selector/Profile": {
+          "wire_sha256": "4e74cf0ee7cf49a27c47fe2aba3f3757f690c69cb6251e2fffcd351f11c83428",
+          "result": "Ada:hello"
+        }
+      },
+      "init_ms": 0.118833,
+      "median": {
+        "factory/Profile/build_us": 0.33854,
+        "factory/Profile/replies_per_s": 1435410.1325601258,
+        "init_ms": 0.118833,
+        "selector/Profile/build_us": 12.253545,
+        "selector/Profile/replies_per_s": 1480571.2043706463
+      },
+      "samples": [
+        {
+          "init_ms": 0.119542,
+          "factory/Profile/build_us": 0.33354,
+          "factory/Profile/replies_per_s": 1407211.961301671,
+          "selector/Profile/build_us": 12.141459999999999,
+          "selector/Profile/replies_per_s": 1535508.6372360846
+        },
+        {
+          "init_ms": 0.118833,
+          "factory/Profile/build_us": 0.328955,
+          "factory/Profile/replies_per_s": 1452780.9860024552,
+          "selector/Profile/build_us": 12.299375,
+          "selector/Profile/replies_per_s": 1480571.2043706463
+        },
+        {
+          "init_ms": 0.113208,
+          "factory/Profile/build_us": 0.338955,
+          "factory/Profile/replies_per_s": 1433691.7562724014,
+          "selector/Profile/build_us": 12.153540000000001,
+          "selector/Profile/replies_per_s": 1365569.886452864
+        },
+        {
+          "init_ms": 0.119333,
+          "factory/Profile/build_us": 0.348545,
+          "factory/Profile/replies_per_s": 1453667.9676994977,
+          "selector/Profile/build_us": 12.253545,
+          "selector/Profile/replies_per_s": 1484692.817056151
+        },
+        {
+          "init_ms": 0.111458,
+          "factory/Profile/build_us": 0.33854,
+          "factory/Profile/replies_per_s": 1435410.1325601258,
+          "selector/Profile/build_us": 12.575625,
+          "selector/Profile/replies_per_s": 1447963.8009049774
+        }
+      ]
+    },
+    "8-operations": {
+      "scopes": 0,
+      "output": {
+        "shared": {
+          "files": 1,
+          "bytes": 419
+        },
+        "operations": {
+          "files": 2,
+          "bytes": 9092
+        },
+        "dsl": {
+          "files": 0,
+          "bytes": 0
+        },
+        "fragments": {
+          "files": 0,
+          "bytes": 0
+        }
+      },
+      "generation": {
+        "seconds": 0.030297542,
+        "peak_mib": 3.921875
+      },
+      "compilation": {
+        "seconds": 1.437660333,
+        "peak_mib": 697.90625
+      },
+      "verified": {
+        "factory/WalkOne": {
+          "wire_sha256": "324ddf5e7f3146d40ad3b31047f9bf71ef95e13c7d06b8c46264e65a02cedcc7",
+          "result": "id-1"
+        },
+        "factory/WalkEight": {
+          "wire_sha256": "dc05e76c7b8b8600b1ddc36b8dd28588102ea49e497609fc705fc5e15286c106",
+          "result": "id-8"
+        }
+      },
+      "init_ms": null,
+      "median": {
+        "factory/WalkEight/build_us": 0.13521,
+        "factory/WalkEight/replies_per_s": 785468.8267059401,
+        "factory/WalkOne/build_us": 0.12771,
+        "factory/WalkOne/replies_per_s": 1954403.7602728347
+      },
+      "samples": [
+        {
+          "factory/WalkOne/build_us": 0.12479000000000001,
+          "factory/WalkOne/replies_per_s": 1971259.0431508604,
+          "factory/WalkEight/build_us": 0.13270500000000002,
+          "factory/WalkEight/replies_per_s": 785468.8267059401
+        },
+        {
+          "factory/WalkOne/build_us": 0.131665,
+          "factory/WalkOne/replies_per_s": 1954403.7602728347,
+          "factory/WalkEight/build_us": 0.13854,
+          "factory/WalkEight/replies_per_s": 773820.1177754219
+        },
+        {
+          "factory/WalkOne/build_us": 0.12771,
+          "factory/WalkOne/replies_per_s": 1930818.7636967455,
+          "factory/WalkEight/build_us": 0.13521,
+          "factory/WalkEight/replies_per_s": 775193.7984496125
+        },
+        {
+          "factory/WalkOne/build_us": 0.12646,
+          "factory/WalkOne/replies_per_s": 1974489.5944398374,
+          "factory/WalkEight/build_us": 0.131875,
+          "factory/WalkEight/replies_per_s": 804424.3338360986
+        },
+        {
+          "factory/WalkOne/build_us": 0.130415,
+          "factory/WalkOne/replies_per_s": 1883824.5405822902,
+          "factory/WalkEight/build_us": 0.136045,
+          "factory/WalkEight/replies_per_s": 793915.4321281697
+        }
+      ]
+    },
+    "8-dsl": {
+      "scopes": 11,
+      "output": {
+        "shared": {
+          "files": 1,
+          "bytes": 1309
+        },
+        "operations": {
+          "files": 0,
+          "bytes": 0
+        },
+        "dsl": {
+          "files": 16,
+          "bytes": 30010
+        },
+        "fragments": {
+          "files": 0,
+          "bytes": 0
+        }
+      },
+      "generation": {
+        "seconds": 0.008006416,
+        "peak_mib": 4.3125
+      },
+      "compilation": {
+        "seconds": 1.991487667,
+        "peak_mib": 721.359375
+      },
+      "verified": {
+        "selector/WalkOne": {
+          "wire_sha256": "324ddf5e7f3146d40ad3b31047f9bf71ef95e13c7d06b8c46264e65a02cedcc7",
+          "result": "id-1"
+        },
+        "selector/WalkEight": {
+          "wire_sha256": "dc05e76c7b8b8600b1ddc36b8dd28588102ea49e497609fc705fc5e15286c106",
+          "result": "id-8"
+        }
+      },
+      "init_ms": 0.150334,
+      "median": {
+        "init_ms": 0.150334,
+        "selector/WalkEight/build_us": 20.761045,
+        "selector/WalkEight/replies_per_s": 722673.8934056007,
+        "selector/WalkOne/build_us": 6.4225,
+        "selector/WalkOne/replies_per_s": 1841908.954440382
+      },
+      "samples": [
+        {
+          "init_ms": 0.152375,
+          "selector/WalkOne/build_us": 6.934585,
+          "selector/WalkOne/replies_per_s": 1538461.5384615385,
+          "selector/WalkEight/build_us": 21.54271,
+          "selector/WalkEight/replies_per_s": 642570.281124498
+        },
+        {
+          "init_ms": 0.155042,
+          "selector/WalkOne/build_us": 7.142705,
+          "selector/WalkOne/replies_per_s": 1726608.7677193226,
+          "selector/WalkEight/build_us": 20.738125,
+          "selector/WalkEight/replies_per_s": 740971.265134338
+        },
+        {
+          "init_ms": 0.146,
+          "selector/WalkOne/build_us": 6.418545,
+          "selector/WalkOne/replies_per_s": 1841908.954440382,
+          "selector/WalkEight/build_us": 20.830209999999997,
+          "selector/WalkEight/replies_per_s": 722673.8934056007
+        },
+        {
+          "init_ms": 0.150334,
+          "selector/WalkOne/build_us": 6.394165,
+          "selector/WalkOne/replies_per_s": 1869892.8551394006,
+          "selector/WalkEight/build_us": 20.761045,
+          "selector/WalkEight/replies_per_s": 705883.1833919805
+        },
+        {
+          "init_ms": 0.142875,
+          "selector/WalkOne/build_us": 6.4225,
+          "selector/WalkOne/replies_per_s": 1853276.128876822,
+          "selector/WalkEight/build_us": 19.921875,
+          "selector/WalkEight/replies_per_s": 733831.8497699437
+        }
+      ]
+    },
+    "8-both": {
+      "scopes": 11,
+      "output": {
+        "shared": {
+          "files": 1,
+          "bytes": 1309
+        },
+        "operations": {
+          "files": 2,
+          "bytes": 9092
+        },
+        "dsl": {
+          "files": 16,
+          "bytes": 30010
+        },
+        "fragments": {
+          "files": 0,
+          "bytes": 0
+        }
+      },
+      "generation": {
+        "seconds": 0.009319792,
+        "peak_mib": 4.4375
+      },
+      "compilation": {
+        "seconds": 1.887244667,
+        "peak_mib": 754.171875
+      },
+      "verified": {
+        "factory/WalkOne": {
+          "wire_sha256": "324ddf5e7f3146d40ad3b31047f9bf71ef95e13c7d06b8c46264e65a02cedcc7",
+          "result": "id-1"
+        },
+        "factory/WalkEight": {
+          "wire_sha256": "dc05e76c7b8b8600b1ddc36b8dd28588102ea49e497609fc705fc5e15286c106",
+          "result": "id-8"
+        },
+        "selector/WalkOne": {
+          "wire_sha256": "324ddf5e7f3146d40ad3b31047f9bf71ef95e13c7d06b8c46264e65a02cedcc7",
+          "result": "id-1"
+        },
+        "selector/WalkEight": {
+          "wire_sha256": "dc05e76c7b8b8600b1ddc36b8dd28588102ea49e497609fc705fc5e15286c106",
+          "result": "id-8"
+        }
+      },
+      "init_ms": 0.135541,
+      "median": {
+        "factory/WalkEight/build_us": 0.13666999999999999,
+        "factory/WalkEight/replies_per_s": 747197.0769650349,
+        "factory/WalkOne/build_us": 0.131875,
+        "factory/WalkOne/replies_per_s": 1888271.004654588,
+        "init_ms": 0.135541,
+        "selector/WalkEight/build_us": 19.429795,
+        "selector/WalkEight/replies_per_s": 740740.7407407408,
+        "selector/WalkOne/build_us": 6.10208,
+        "selector/WalkOne/replies_per_s": 1924612.912228028
+      },
+      "samples": [
+        {
+          "init_ms": 0.143958,
+          "factory/WalkOne/build_us": 0.13125,
+          "factory/WalkOne/replies_per_s": 1883824.5405822902,
+          "factory/WalkEight/build_us": 0.13604,
+          "factory/WalkEight/replies_per_s": 746848.3001732688,
+          "selector/WalkOne/build_us": 6.275625,
+          "selector/WalkOne/replies_per_s": 1910073.7288459335,
+          "selector/WalkEight/build_us": 19.052294999999997,
+          "selector/WalkEight/replies_per_s": 754600.2316622711
+        },
+        {
+          "init_ms": 0.1355,
+          "factory/WalkOne/build_us": 0.13604,
+          "factory/WalkOne/replies_per_s": 1891252.9550827423,
+          "factory/WalkEight/build_us": 0.13666999999999999,
+          "factory/WalkEight/replies_per_s": 748948.6633138731,
+          "selector/WalkOne/build_us": 6.292295,
+          "selector/WalkOne/replies_per_s": 1865532.422953511,
+          "selector/WalkEight/build_us": 19.53396,
+          "selector/WalkEight/replies_per_s": 703709.9589033384
+        },
+        {
+          "init_ms": 0.141834,
+          "factory/WalkOne/build_us": 0.131875,
+          "factory/WalkOne/replies_per_s": 1888271.004654588,
+          "factory/WalkEight/build_us": 0.13646,
+          "factory/WalkEight/replies_per_s": 748830.887776459,
+          "selector/WalkOne/build_us": 6.016045,
+          "selector/WalkOne/replies_per_s": 1968019.680196802,
+          "selector/WalkEight/build_us": 18.86625,
+          "selector/WalkEight/replies_per_s": 740740.7407407408
+        },
+        {
+          "init_ms": 0.135541,
+          "factory/WalkOne/build_us": 0.12979,
+          "factory/WalkOne/replies_per_s": 1872080.7241208241,
+          "factory/WalkEight/build_us": 0.143955,
+          "factory/WalkEight/replies_per_s": 747197.0769650349,
+          "selector/WalkOne/build_us": 6.10208,
+          "selector/WalkOne/replies_per_s": 1924612.912228028,
+          "selector/WalkEight/build_us": 19.429795,
+          "selector/WalkEight/replies_per_s": 715778.6239871732
+        },
+        {
+          "init_ms": 0.1335,
+          "factory/WalkOne/build_us": 0.13979499999999997,
+          "factory/WalkOne/replies_per_s": 1899497.5828893257,
+          "factory/WalkEight/build_us": 0.14375,
+          "factory/WalkEight/replies_per_s": 744532.3406235458,
+          "selector/WalkOne/build_us": 6.098125,
+          "selector/WalkOne/replies_per_s": 1948842.87454324,
+          "selector/WalkEight/build_us": 19.54542,
+          "selector/WalkEight/replies_per_s": 741083.8351088467
+        }
+      ]
+    },
+    "128-operations": {
+      "scopes": 0,
+      "output": {
+        "shared": {
+          "files": 1,
+          "bytes": 419
+        },
+        "operations": {
+          "files": 2,
+          "bytes": 9092
+        },
+        "dsl": {
+          "files": 0,
+          "bytes": 0
+        },
+        "fragments": {
+          "files": 0,
+          "bytes": 0
+        }
+      },
+      "generation": {
+        "seconds": 0.004862584,
+        "peak_mib": 5.03125
+      },
+      "compilation": {
+        "seconds": 1.235044167,
+        "peak_mib": 676.125
+      },
+      "verified": {
+        "factory/WalkOne": {
+          "wire_sha256": "324ddf5e7f3146d40ad3b31047f9bf71ef95e13c7d06b8c46264e65a02cedcc7",
+          "result": "id-1"
+        },
+        "factory/WalkEight": {
+          "wire_sha256": "dc05e76c7b8b8600b1ddc36b8dd28588102ea49e497609fc705fc5e15286c106",
+          "result": "id-8"
+        }
+      },
+      "init_ms": null,
+      "median": {
+        "factory/WalkEight/build_us": 0.134375,
+        "factory/WalkEight/replies_per_s": 779474.8677815755,
+        "factory/WalkOne/build_us": 0.126875,
+        "factory/WalkOne/replies_per_s": 1904761.9047619049
+      },
+      "samples": [
+        {
+          "factory/WalkOne/build_us": 0.12604,
+          "factory/WalkOne/replies_per_s": 1892738.508711329,
+          "factory/WalkEight/build_us": 0.129165,
+          "factory/WalkEight/replies_per_s": 792079.207920792
+        },
+        {
+          "factory/WalkOne/build_us": 0.126875,
+          "factory/WalkOne/replies_per_s": 1935490.1144842403,
+          "factory/WalkEight/build_us": 0.133545,
+          "factory/WalkEight/replies_per_s": 779474.8677815755
+        },
+        {
+          "factory/WalkOne/build_us": 0.12625,
+          "factory/WalkOne/replies_per_s": 1920012.2880786436,
+          "factory/WalkEight/build_us": 0.134375,
+          "factory/WalkEight/replies_per_s": 795886.856724448
+        },
+        {
+          "factory/WalkOne/build_us": 0.132085,
+          "factory/WalkOne/replies_per_s": 1816118.0476730987,
+          "factory/WalkEight/build_us": 0.15,
+          "factory/WalkEight/replies_per_s": 749063.670411985
+        },
+        {
+          "factory/WalkOne/build_us": 0.129375,
+          "factory/WalkOne/replies_per_s": 1904761.9047619049,
+          "factory/WalkEight/build_us": 0.14021,
+          "factory/WalkEight/replies_per_s": 708277.9991146525
+        }
+      ]
+    },
+    "128-dsl": {
+      "scopes": 131,
+      "output": {
+        "shared": {
+          "files": 1,
+          "bytes": 1309
+        },
+        "operations": {
+          "files": 0,
+          "bytes": 0
+        },
+        "dsl": {
+          "files": 136,
+          "bytes": 289818
+        },
+        "fragments": {
+          "files": 0,
+          "bytes": 0
+        }
+      },
+      "generation": {
+        "seconds": 0.040859791,
+        "peak_mib": 8.53125
+      },
+      "compilation": {
+        "seconds": 2.209390959,
+        "peak_mib": 699.625
+      },
+      "verified": {
+        "selector/WalkOne": {
+          "wire_sha256": "324ddf5e7f3146d40ad3b31047f9bf71ef95e13c7d06b8c46264e65a02cedcc7",
+          "result": "id-1"
+        },
+        "selector/WalkEight": {
+          "wire_sha256": "dc05e76c7b8b8600b1ddc36b8dd28588102ea49e497609fc705fc5e15286c106",
+          "result": "id-8"
+        }
+      },
+      "init_ms": 0.364375,
+      "median": {
+        "init_ms": 0.364375,
+        "selector/WalkEight/build_us": 19.69417,
+        "selector/WalkEight/replies_per_s": 733382.4699588206,
+        "selector/WalkOne/build_us": 6.247085,
+        "selector/WalkOne/replies_per_s": 1883842.2847239228
+      },
+      "samples": [
+        {
+          "init_ms": 0.364375,
+          "selector/WalkOne/build_us": 6.247085,
+          "selector/WalkOne/replies_per_s": 1879416.6290783342,
+          "selector/WalkEight/build_us": 19.54771,
+          "selector/WalkEight/replies_per_s": 733944.9541284404
+        },
+        {
+          "init_ms": 0.38025,
+          "selector/WalkOne/build_us": 6.28125,
+          "selector/WalkOne/replies_per_s": 1888271.004654588,
+          "selector/WalkEight/build_us": 20.461665,
+          "selector/WalkEight/replies_per_s": 733382.4699588206
+        },
+        {
+          "init_ms": 0.392875,
+          "selector/WalkOne/build_us": 6.15125,
+          "selector/WalkOne/replies_per_s": 1841908.954440382,
+          "selector/WalkEight/build_us": 19.69417,
+          "selector/WalkEight/replies_per_s": 728377.2119905456
+        },
+        {
+          "init_ms": 0.360583,
+          "selector/WalkOne/build_us": 6.285625,
+          "selector/WalkOne/replies_per_s": 1883842.2847239228,
+          "selector/WalkEight/build_us": 20.675835,
+          "selector/WalkEight/replies_per_s": 730815.1878012329
+        },
+        {
+          "init_ms": 0.361375,
+          "selector/WalkOne/build_us": 6.16896,
+          "selector/WalkOne/replies_per_s": 1918465.2278177459,
+          "selector/WalkEight/build_us": 19.465625,
+          "selector/WalkEight/replies_per_s": 752233.1922896098
+        }
+      ]
+    },
+    "128-both": {
+      "scopes": 131,
+      "output": {
+        "shared": {
+          "files": 1,
+          "bytes": 1309
+        },
+        "operations": {
+          "files": 2,
+          "bytes": 9092
+        },
+        "dsl": {
+          "files": 136,
+          "bytes": 289818
+        },
+        "fragments": {
+          "files": 0,
+          "bytes": 0
+        }
+      },
+      "generation": {
+        "seconds": 0.376082083,
+        "peak_mib": 8.546875
+      },
+      "compilation": {
+        "seconds": 1.723815542,
+        "peak_mib": 758.5625
+      },
+      "verified": {
+        "factory/WalkOne": {
+          "wire_sha256": "324ddf5e7f3146d40ad3b31047f9bf71ef95e13c7d06b8c46264e65a02cedcc7",
+          "result": "id-1"
+        },
+        "factory/WalkEight": {
+          "wire_sha256": "dc05e76c7b8b8600b1ddc36b8dd28588102ea49e497609fc705fc5e15286c106",
+          "result": "id-8"
+        },
+        "selector/WalkOne": {
+          "wire_sha256": "324ddf5e7f3146d40ad3b31047f9bf71ef95e13c7d06b8c46264e65a02cedcc7",
+          "result": "id-1"
+        },
+        "selector/WalkEight": {
+          "wire_sha256": "dc05e76c7b8b8600b1ddc36b8dd28588102ea49e497609fc705fc5e15286c106",
+          "result": "id-8"
+        }
+      },
+      "init_ms": 0.364083,
+      "median": {
+        "factory/WalkEight/build_us": 0.13895500000000002,
+        "factory/WalkEight/replies_per_s": 747898.4054805995,
+        "factory/WalkOne/build_us": 0.129375,
+        "factory/WalkOne/replies_per_s": 1821642.9397673763,
+        "init_ms": 0.364083,
+        "selector/WalkEight/build_us": 19.89458,
+        "selector/WalkEight/replies_per_s": 746499.8488337806,
+        "selector/WalkOne/build_us": 6.213955,
+        "selector/WalkOne/replies_per_s": 1934703.7484885126
+      },
+      "samples": [
+        {
+          "init_ms": 0.365,
+          "factory/WalkOne/build_us": 0.12708,
+          "factory/WalkOne/replies_per_s": 1809954.7511312217,
+          "factory/WalkEight/build_us": 0.13895500000000002,
+          "factory/WalkEight/replies_per_s": 749880.9563981718,
+          "selector/WalkOne/build_us": 6.153545,
+          "selector/WalkOne/replies_per_s": 1948064.5978220638,
+          "selector/WalkEight/build_us": 19.751669999999997,
+          "selector/WalkEight/replies_per_s": 749414.5199063232
+        },
+        {
+          "init_ms": 0.360958,
+          "factory/WalkOne/build_us": 0.1475,
+          "factory/WalkOne/replies_per_s": 1821642.9397673763,
+          "factory/WalkEight/build_us": 0.154375,
+          "factory/WalkEight/replies_per_s": 727934.4858962693,
+          "selector/WalkOne/build_us": 6.267085,
+          "selector/WalkOne/replies_per_s": 1934703.7484885126,
+          "selector/WalkEight/build_us": 20.35625,
+          "selector/WalkEight/replies_per_s": 729152.6152881429
+        },
+        {
+          "init_ms": 0.365,
+          "factory/WalkOne/build_us": 0.129375,
+          "factory/WalkOne/replies_per_s": 1839790.9997424292,
+          "factory/WalkEight/build_us": 0.13854,
+          "factory/WalkEight/replies_per_s": 749181.5191902847,
+          "selector/WalkOne/build_us": 6.213955,
+          "selector/WalkOne/replies_per_s": 1893491.124260355,
+          "selector/WalkEight/build_us": 19.89458,
+          "selector/WalkEight/replies_per_s": 746499.8488337806
+        },
+        {
+          "init_ms": 0.36175,
+          "factory/WalkOne/build_us": 0.12833,
+          "factory/WalkOne/replies_per_s": 1846858.4937022126,
+          "factory/WalkEight/build_us": 0.1375,
+          "factory/WalkEight/replies_per_s": 747898.4054805995,
+          "selector/WalkOne/build_us": 6.18354,
+          "selector/WalkOne/replies_per_s": 1986748.38825037,
+          "selector/WalkEight/build_us": 19.66375,
+          "selector/WalkEight/replies_per_s": 757814.0097075974
+        },
+        {
+          "init_ms": 0.364083,
+          "factory/WalkOne/build_us": 0.14021,
+          "factory/WalkOne/replies_per_s": 1803833.1454340473,
+          "factory/WalkEight/build_us": 0.14375,
+          "factory/WalkEight/replies_per_s": 726942.2989550205,
+          "selector/WalkOne/build_us": 6.252915,
+          "selector/WalkOne/replies_per_s": 1928472.9387034876,
+          "selector/WalkEight/build_us": 20.067915,
+          "selector/WalkEight/replies_per_s": 727161.6698540587
+        }
+      ]
+    }
+  }
+}

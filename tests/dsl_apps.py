@@ -81,18 +81,19 @@ test "dsl defaults tampered" {
         require(before in original, "Missing generated custom literal")
         schema.write_text(original.replace(before, after, 1))
         run(app, "blood", "check", env=env)
-        required_suite(app, "DSL literal " + after, "debug", "sample.dsl defaults tampered", 1, env)
+        for mode in ("debug", "release"):
+            required_suite(app, "DSL literal " + after, mode, "sample.dsl defaults tampered", 1, env)
     schema.write_text(original)
     test.write_text(good)
 
 
-def instrument(work, generated):
+def instrument(work, generated, extra=""):
     """Count actual compiler/printer calls in a disposable, grant-free workspace."""
     app = dsl_workspace(work)
     shutil.copytree(generated, app / "shop/generated")
     (app / "package.blood").write_text(
         'Package { name: "sample", caps: [], deps: [Dep { name: "graphql_client_dsl", caps: [] }] }\n')
-    shutil.copyfile(CASES / "counts_tests.blood", app / "counts_tests.blood")
+    (app / "counts_tests.blood").write_text((CASES / "counts_tests.blood").read_text() + extra)
     dsl = work / "pkg/dsl"
     shutil.copyfile(CASES / "counts.blood", dsl / "counts.blood")
     for path, anchor, flag in [(dsl / "schema.blood", "let owner = match move graphql.schema.compile(", "false"),
@@ -111,7 +112,7 @@ def instrument(work, generated):
     run(work, "blood", "pkg", "lock", "--offline")
     run(work, "blood", "check")
     for mode in ("debug", "release"):
-        required_suite(work, "DSL compiler counts", mode, "sample.dsl instrumentation ", 1)
+        required_suite(work, "DSL compiler counts", mode, "sample.dsl instrumentation ", 1 + bool(extra))
 
 
 def verify_dsl_apps(work, direct):

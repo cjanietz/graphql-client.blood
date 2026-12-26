@@ -17,11 +17,15 @@ pub struct Field {
     limits: Limits = .{}
 }
 
+@derive(Copy, Eq)
+enum SelectionKind { Field, Case, Spread }
+
 struct Selection {
     field: Field
     children: Vec<Selection> = []
     directives: Vec<Directive> = []
-    branch: bool = false
+    kind: SelectionKind = .Field
+    tag_paths: Vec<str> = []
     active: bool = true
 }
 
@@ -62,14 +66,14 @@ pub fn field<P,T,R: graphql_client.Reader<T>>(scope: P, move member: Field,
         parent: member.parent.clone(),
         projection: key(member.parent, member.key, move child)
     }
-    let tree = wrap(move member,move nested,false)
+    let tree = wrap(move member,move nested,.Field)
     .{ tree: move tree, reader: move reader }
 }
 
-fn wrap(move member: Field, move nested: Selections, branch: bool) -> Selections {
+fn wrap(move member: Field, move nested: Selections, kind: SelectionKind) -> Selections {
     let set = Selections { limits: member.limits }
     let coordinate = "${member.parent}.${member.name}"
-    if !branch && !valid_name(member.key,member.limits.name_bytes) {
+    if kind == .Field && !valid_name(member.key,member.limits.name_bytes) {
         set.error = .Some(.{ stage: .Name, code: "ALIAS", coordinate: move coordinate })
         return move set
     }
@@ -87,7 +91,7 @@ fn wrap(move member: Field, move nested: Selections, branch: bool) -> Selections
         problem.path = nested_path(member.key,problem.path)
         set.error = .Some(move problem)
     } else {
-        set.items.push(.{ field: move member, children: move nested.items, branch })
+        set.items.push(.{ field: move member, children: move nested.items, kind })
     }
     move set
 }

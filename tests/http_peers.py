@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from urllib.parse import parse_qsl, urlsplit
 
 from checks import require
+from reference import PROFILE, expected
 
 HOST = "127.0.0.1"
 CASES = {
@@ -24,7 +25,8 @@ HEAD = (b"HTTP/1.1 200 OK\r\nContent-Type: application/graphql-response+json\r\n
 class Peer(socketserver.ThreadingTCPServer):
     """Keep accepting while a reply is held so a replay cannot go unnoticed."""
 
-    def __init__(self, case, directory, token, target):
+    def __init__(self, case, directory, token, target, caller):
+        self.caller = caller
         self.case, self.directory, self.token, self.target = case, directory, token, target
         self.stop = threading.Event()
         self.attempts = self.requests = self.writes = 0
@@ -52,6 +54,22 @@ class Peer(socketserver.ThreadingTCPServer):
                 os.fsync(log.fileno())
 
 
+def required_request(peer, write):
+    if peer.caller and not write:
+        return expected(PROFILE / "expected")[0]
+    if peer.caller:
+        if peer.caller == "combined-named":
+            query = ('mutation UpdateUser($patch: Patch!, $note: String = "default", $notify: Boolean! = true) '
+                     '{ updateUser(patch: $patch, note: $note, notify: $notify) { id nickname } }')
+        else:
+            query = ('mutation UpdateUser($note: String, $notify: Boolean!, $patch: Patch!) '
+                     '{ updateUser(note: $note, notify: $notify, patch: $patch) { id nickname } }')
+        return {"query": query, "operationName": "UpdateUser",
+                "variables": {"patch": {"id": "42", "nickname": None}, "notify": False, "note": ""}}
+    return {"query": "mutation Write { write }" if write else "query Probe { ok }",
+            "operationName": "Write" if write else "Probe", "variables": {}}
+
+
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         peer = self.server
@@ -74,9 +92,7 @@ class Handler(socketserver.StreamRequestHandler):
             require(method == "POST" and target == "/graphql", "unexpected POST")
             request = json.loads(body)
         write = peer.case in ("lost", "withheld")
-        query = "mutation Write { write }" if write else "query Probe { ok }"
-        require(request == {"query": query, "operationName": "Write" if write else "Probe", "variables": {}},
-                "unexpected operation")
+        require(request == required_request(peer, write), "unexpected operation")
         with peer.guard:
             peer.requests += 1
         if write:
@@ -116,8 +132,8 @@ class Handler(socketserver.StreamRequestHandler):
 
 
 @contextmanager
-def peer(case, directory, token, target=None):
-    with Peer(case, directory, token, target) as server:
+def peer(case, directory, token, target=None, caller=None):
+    with Peer(case, directory, token, target, caller) as server:
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         try:

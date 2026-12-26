@@ -1,0 +1,56 @@
+namespace sample
+
+fn lost<T,R: graphql_client.Reader<T>>(op: graphql_client.Operation<T,R>) needs { std.test.Asserts } {
+    provide { graphql_client.Recording([.Err(.Unavailable),.Ok(graphql_client.RawReply.json("{\"data\":{}}"))]) } {
+        assert (try graphql_client.execute(op)) is .Err(.Transport(.Unavailable))
+        let requests = graphql_client.RecordingLog.requests()
+        assert requests.len() == 1 && requests[0].kind() == .Mutation && requests[0].body() == op.request().body()
+    }
+}
+
+fn context(errors: Vec<graphql_client.GraphQLError>, extensions: Option<std.json.Value>, meta: graphql_client.ResponseMeta)
+    needs { std.test.Asserts } {
+    assert errors.len() == 1 && errors[0].message == "hidden"
+    assert errors[0].locations == [graphql_client.Location { line: 2, column: 3 }]
+    assert errors[0].path == [.Key("user"),.Key("label")]
+    assert errors[0].extensions is .Some(ext) && ext.get_view("code") is .Some(code) && code.as_str() == .Some("HIDDEN")
+    assert extensions is .Some(ext) && ext.get_view("trace") is .Some(id) && id.as_i64() == .Some(7)
+    assert meta.status == .Some(200) && meta.media_type == .Some("application/json") && meta.correlation_id == .Some("corr")
+}
+
+fn response_with(data: str) -> graphql_client.RawReply {
+    let err = "\"errors\":[{\"message\":\"hidden\",\"locations\":[{\"line\":2,\"column\":3}],\"path\":[\"user\",\"label\"],\"extensions\":{\"code\":\"HIDDEN\"}}]"
+    let raw = graphql_client.RawReply.json("{\"data\":$data,$err,\"extensions\":{\"trace\":7}}")
+    raw.meta = .{ status: .Some(200), media_type: .Some("application/json"), correlation_id: .Some("corr") }
+    move raw
+}
+
+fn check_states<T,R: graphql_client.Reader<T>>(op: graphql_client.Operation<T,R>) -> T
+    needs { std.test.Asserts } fails { graphql_client.Error } {
+    let absent = graphql_client.decode_response(op,graphql_client.RawReply.json("{\"errors\":[{\"message\":\"invalid\"}]}"))?
+    let root = graphql_client.decode_response(op,response_with("null"))?
+    assert absent.data is .Absent && absent.errors[0].message == "invalid" && root.data is .Null
+    context(root.errors,root.extensions,root.meta)
+    for (missing,json) in [
+        (true,"{\"user\":{\"name\":\"Ada\",\"posts\":[]}}"),
+        (false,"{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":1}]}}")
+    ] {
+        let .Err(.Model(m)) = try graphql_client.decode_response(op,response_with(json)) else {
+            assert false; fail .Policy
+        }
+        assert m.operation == "Profile"
+        if missing {
+            assert m.detail.path == [.Key("user"),.Key("label")] && m.detail.expected == "String" && m.detail.actual.is_none()
+        } else {
+            assert m.detail.path == [.Key("user"),.Key("posts"),.Index(0),.Key("title")]
+            assert m.detail.expected == "String!" && m.detail.actual == .Some(.Number)
+        }
+        context(m.errors,m.extensions,m.meta)
+    }
+    let raw = response_with("{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":\"hello\"}]}}")
+    let partial = graphql_client.decode_response(op,raw)?
+    context(partial.errors,partial.extensions,partial.meta)
+    assert (try graphql_client.require_data(partial)) is .Err(.Policy)
+    let .Value(model) = move partial.data else { fail .Policy }
+    move model
+}

@@ -30,7 +30,7 @@ codecs in that namespace. The installed runtime is available transitively.
 
 The [starter configuration](../../examples/selectors.json) generates
 `sample.catalog` for Profile and `sample.changes` for UpdateUser. See
-[generation and checking](../../README.md#generate-and-check) for the commands.
+[the runnable projects](../../README.md#run-the-examples) for the commands.
 The isolated examples below use `sample.shop` for each schema in turn.
 
 `Api.new()` compiles embedded validation SDL once. Keep the instance for
@@ -99,6 +99,57 @@ test "dsl profile example explicit reuse" {
 }
 ```
 
+## Reuse a checked-in fragment
+
+A full `both` target also writes `fragments/`. In the
+[combined fixture](../../tests/fixtures/combined/), `UserFields on User`
+selects a name, a nullable nickname under `label` and a list of post titles.
+Call its generated method on the same target's user scope. The fragment
+reads the containing object, so it can share keys with ordinary selections.
+
+```blood
+test "dsl combined example direct spread" {
+    let api = shop.Api.new()?
+    let op = api.query("Card") { q => q.user(.{ id: "42" }) { u =>
+        shop.select2(u.name(),u.spread_user_fields(.{ first: 3 }))
+    } }?
+    let raw = graphql_client.RawReply.json("{\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":\"hello\"}]}}}")
+    let reply = graphql_client.decode_response(op,raw)?
+    let row: Option<(str,shop.UserFieldsFragment)> = graphql_client.require_data(reply)?.to_owned()
+    assert row is .Some(("Ada",card)) && card.label.is_none() && card.posts[0].title == "hello"
+}
+```
+
+The argument record contains the variables used by the fragment and its
+descendants. Their declared names are reserved even when a spread is
+disabled. Referencing file operations keep their own defaults. The DSL
+infers types from the uses and never borrows one operation's default.
+An omitted nullable binding still has a declaration, with no JSON member.
+
+```blood
+test "dsl combined example bound spread" {
+    let api = shop.Api.new()?
+    let count = shop.int_variable("first",3)
+    let op = api.query("ProfileWithFragment") { q => q.user(.{ id: "42" }) { u =>
+        shop.select2(u.spread_user_fields(.{ first: 3 }),
+                     u.spread_user_fields_bound(.{ first: .Variable(count.clone()) }))
+    } }?
+    let file = shop.profile_with_fragment(.{ id: "42", first: 3 })?
+    assert op.request().document() == file.request().document()
+    assert op.request().variables() == file.request().variables()
+}
+```
+
+Both occurrences reference one named definition and the same `$first`.
+A different name, type, default or value fails locally. Use `include_if`
+or `skip_if` on the spread for a conditional `Presence`. Disabled
+occurrences keep their place in the document and skip all response reads.
+Generated discriminators for abstract types are chosen across the operation.
+Use `python3 -B tests/combined.py` to compile both examples and check the
+invalid parent, target and argument cases.
+
+## Check the standalone DSL
+
 Run `python3 -B tests/dsl_generation.py` for schema and consumer tests in
 both builds, including these examples and a separate instrumented build
 that counts actual schema compilations and operation prints.
@@ -114,7 +165,9 @@ any other type, including a future implementation. An unconditional
 builder inserts a hidden, collision-free alias where needed.
 
 `include_if` and `skip_if` bind Boolean variables and produce one
-`graphql_client.Presence` around the ordinary value. A disabled occurrence
+`graphql_client.Presence` around the ordinary value. Pass an optional
+name, as in `.include_if(early,.Some("early"))`, to preserve `$early`
+in a captured operation. Named conditions follow normal variable reuse rules. A disabled occurrence
 is `.Skipped` even if another pick selected that key. Enabled nullable
 fields can return `.Present(.None)`. Custom directives are pass-through
 and must preserve this response shape. Use `with_directive` on a field or

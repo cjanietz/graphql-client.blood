@@ -80,13 +80,16 @@ priv fn confirm(c: Construction, move shape: graphql.analyze.SelectionShape, pat
 priv fn check_document(c: Construction, move schema: graphql.schema.SchemaView, node: graphql.Node, name: str,
                        kind: str, root: str) -> Vec<str> fails { BuildError } {
     let limits = c.vars.limits
-    let validation = graphql.validate.Options { max_work: limits.validation_work, max_spreads: 0,
-        max_field_pairs: limits.field_pairs, max_issues: limits.issues }
+    let spreads = std.num.min(limits.spreads,limits.selections)
+    let validation = graphql.validate.Options { max_work: limits.validation_work, max_spreads: spreads,
+        max_field_pairs: limits.field_pairs, max_issues: limits.issues,
+        scalar_policy: if c.fragments.literals.is_empty() { .Strict } else { .Opaque } }
     let doc = match move graphql.validate.document(move schema,.Detached(node),validation) {
         .Ok(d) => move d,
         .Err(report) => fail problem(report,c.sites)
     }
-    let analysis = graphql.analyze.Options { max_work: limits.analysis_work, max_spreads: 0,
+    check_literals(c.fragments,doc,limits)?
+    let analysis = graphql.analyze.Options { max_work: limits.analysis_work, max_spreads: spreads,
         max_records: limits.records, max_issues: limits.issues }
     let plan = match move graphql.analyze.operation(doc,.Named(name.clone()),analysis) {
         .Ok(p) => move p,
@@ -113,16 +116,23 @@ priv fn check_document(c: Construction, move schema: graphql.schema.SchemaView, 
 }
 
 priv fn prepare(schema: Schema, kind: graphql_client.OperationKind, name: str, move options: Options,
-                move tree: Selections, move tags: Map<str,str>) -> (graphql_client.Request,Inspection) fails { BuildError } {
+                move tree: Selections, move tags: Map<str,str>, move fragments: Closure)
+                -> (graphql_client.Request,Inspection) fails { BuildError } {
     let limits = options.limits
     let v = schema.owner.view()
     if kind == .Subscription { fail BuildError { stage: .Selection, code: "SUBSCRIPTION" } }
     let keyword = if kind == .Query { "query" } else { "mutation" }
     let .Some(root) = v.root(keyword) else { fail BuildError { stage: .Shape, code: "ROOT" } }
-    let c = Construction { vars: .{ limits, left: limits.binding_bytes }, tags: move tags }
+    let sites = move fragments.sites
+    fragments.sites = []
+    let signatures = move fragments.signatures
+    fragments.signatures = Map.new<str,str>()
+    let c = Construction { vars: .{ limits, left: limits.binding_bytes }, tags: move tags,
+                           sites: move sites, signatures: move signatures, fragments: move fragments }
     let node = c.document(move tree,move options.directives,keyword,name,root.name(),v)?
     let coordinates = check_document(c,move v,node,name,keyword,root.name())?
-    let print = graphql.print.Options { max_bytes: limits.print_bytes, max_depth: 64, max_spreads: 0, max_issues: limits.issues }
+    let print = graphql.print.Options { max_bytes: limits.print_bytes, max_depth: 64,
+        max_spreads: std.num.min(limits.spreads,limits.selections), max_issues: limits.issues }
     let document = match move graphql.print.operation(.Detached(node),.Named(name.clone()),print) {
         .Ok(text) => move text,
         .Err(report) => fail rejected(.Print,report)
@@ -145,12 +155,13 @@ pub fn finish<P,T,R: Projection<T> + BindTags>(schema: Schema, kind: graphql_cli
     if !valid_name(name,options.limits.name_bytes) { fail BuildError { stage: .Name, code: "OPERATION_NAME" } }
     let tree = move pick.tree
     let projection = move pick.reader
-    let assigned = try assign_tags(mut tree,mut projection,options.limits)
+    let fragments = Closure { left: options.limits.validation_work }
+    let assigned = try assign_tags(schema,mut tree,mut projection,options.limits,mut fragments)
     let tags = match move assigned {
         .Ok(keys) => move keys,
         .Err(error) => { error.operation = name.clone(); fail move error }
     }
-    let prepared = try prepare(schema,kind,name,move options,move tree,move tags)
+    let prepared = try prepare(schema,kind,name,move options,move tree,move tags,move fragments)
     match move prepared {
         .Err(error) => { error.operation = name.clone(); fail move error },
         .Ok(parts) => {

@@ -6,24 +6,29 @@ namespace graphql_client_dsl
 priv struct Tags {
     reserved: Map<str,bool> = Map.new<str,bool>()
     candidates: Map<str,str> = Map.new<str,str>()
+    covered: Map<str,str> = Map.new<str,str>()
     needed: Map<str,bool> = Map.new<str,bool>()
     chosen: Map<str,str> = Map.new<str,str>()
+    all_keys: Map<str,bool> = Map.new<str,bool>()
     keys: Vec<str> = []
 }
 
 priv fn unconditional(item: Selection) -> bool {
-    if item.branch || item.field.name != "__typename" { return false }
+    if item.kind != .Field || item.field.name != "__typename" { return false }
     for d in item.directives { if d.condition { return false } }
     true
 }
 
 priv fn Tags.scan(mut tags: Tags, items: Vec<Selection>, path: str, restricted: bool) {
     for item in items {
-        if item.branch {
+        if item.kind == .Case {
             tags.needed.insert(path.clone(),true)
             tags.scan(item.children,path,true)
-        } else {
+        } else if item.kind == .Spread {
+            for key in item.tag_paths { tags.needed.insert(key.clone(),true) }
+        } else if item.kind == .Field {
             let at = nested_path(path,item.field.key)
+            tags.all_keys.insert(item.field.key.clone(),true)
             tags.reserved.insert(at.clone(),true)
             if !restricted && unconditional(item) && !tags.candidates.contains(path) {
                 tags.candidates.insert(path.clone(),item.field.key.clone())
@@ -35,7 +40,7 @@ priv fn Tags.scan(mut tags: Tags, items: Vec<Selection>, path: str, restricted: 
 
 priv fn Tags.choose(mut tags: Tags, path: str, limits: Limits) -> str fails { BuildError } {
     if tags.chosen.lookup(path) is .Some(key) { return move key }
-    let key = tags.candidates.lookup(path) ?? ""
+    let key = tags.covered.lookup(path) ?? tags.candidates.lookup(path) ?? ""
     if key.is_empty() {
         key = "_gql_type"
         let suffix = 1u64
@@ -58,9 +63,9 @@ priv fn Tags.assign(mut tags: Tags, mut items: Vec<Selection>, path: str, restri
         let read = ""
         if tags.needed.contains(path) && !items.is_empty() {
             let key = tags.choose(path,limits)?
-            let found = false
+            let found = tags.covered.contains(path)
             for item in items {
-                if item.branch && item.active { read = key.clone() }
+                if item.kind == .Case && item.active { read = key.clone() }
                 if unconditional(item) && item.field.key == key { found = true }
             }
             if !found {
@@ -72,17 +77,28 @@ priv fn Tags.assign(mut tags: Tags, mut items: Vec<Selection>, path: str, restri
         tags.keys.push(move read)
     }
     for i in 0..items.len() {
+        for at in items[i].tag_paths {
+            let key = tags.choose(at,limits)?
+            tags.keys.push(move key)
+        }
         if !items[i].children.is_empty() {
             let next = nested_path(path,items[i].field.key)
-            tags.assign(mut items[i].children,next,items[i].branch,mut size,limits)?
+            tags.assign(mut items[i].children,next,items[i].kind == .Case,mut size,limits)?
         }
     }
 }
 
-fn assign_tags<R: BindTags>(mut tree: Selections, mut reader: ObjectReader<R>, limits: Limits)
+fn assign_tags<R: BindTags>(schema: Schema, mut tree: Selections, mut reader: ObjectReader<R>, limits: Limits,
+                            mut fragments: Closure)
         -> Map<str,str> fails { BuildError } {
-    let tags = Tags {}
+    if tree.error is .Some(e) { fail e.clone() }
+    fragments.gather(schema,mut tree.items,"",1,limits,mut tree.size)?
+    let tags = Tags { all_keys: move fragments.keys, covered: move fragments.covered }
+    fragments.covered = Map.new<str,str>()
+    fragments.keys = Map.new<str,bool>()
+    for site in fragments.sites { tags.reserved.insert(site.path.clone(),true) }
     tags.scan(tree.items,"",false)
+    if !fragments.nested.is_empty() { tags.bind_nested(mut fragments,mut tree.size,limits)? }
     if !tags.needed.is_empty() {
         tags.assign(mut tree.items,"",false,mut tree.size,limits)?
         let cursor = 0u64
@@ -90,4 +106,49 @@ fn assign_tags<R: BindTags>(mut tree: Selections, mut reader: ObjectReader<R>, l
         if cursor != tags.keys.len() { fail BuildError { stage: .Shape, code: "READER_ORDER" } }
     }
     move tags.chosen
+}
+
+priv fn inject_tags(mut definition: graphql.Node, fields: Map<u64,bool>, alias: str, mut size: Size, limits: Limits)
+    fails { BuildError } {
+    let needs_tag = definition.kind == .Field && definition.span is .Some(span) && fields.contains(span.start)
+    for child in mut definition.children {
+        inject_tags(mut child,fields,alias,mut size,limits)?
+        if needs_tag && child.kind == .SelectionSet {
+            if size.add(.{ selections: 1 },limits) is .Some(e) { fail move e }
+            child.children.push(.{ kind: .Field, role: .Selections, children: [
+                .{ kind: .Name, role: .Alias, value: alias.clone() },name_node("__typename")
+            ] })
+        }
+    }
+}
+
+// One definition can be reached through several distinct response paths.
+// A key inserted inside that definition must be safe at every one of them.
+priv fn Tags.bind_nested(mut tags: Tags, mut fragments: Closure, mut size: Size, limits: Limits)
+    fails { BuildError } {
+    let key = "_gql_type"
+    let suffix = 1u64
+    while tags.all_keys.contains(key) {
+        suffix += 1
+        key = "_gql_type_$suffix"
+    }
+    let ids = Map.new<u64,bool>()
+    for f in fragments.fields {
+        if fragments.nested.contains(f.0) {
+            if tags.covered.lookup(f.0) is .Some(alias) {
+                tags.chosen.insert(f.0.clone(),move alias)
+                continue
+            }
+            if key.len() > limits.name_bytes { fail BuildError { stage: .Name, code: "DISCRIMINATOR" } }
+            tags.chosen.insert(f.0.clone(),key.clone())
+            ids.insert(f.1,true)
+        }
+    }
+    for f in fragments.fields {
+        if ids.contains(f.1) {
+            let at = nested_path(f.0,key)
+            fragments.signatures.insert("$at/${f.2}.__typename","String!")
+        }
+    }
+    for n in mut fragments.definitions { inject_tags(mut n,ids,key,mut size,limits)? }
 }

@@ -1,0 +1,2 @@
+scalar DateTime
+extend type Query { lastSeen(at: DateTime!): DateTime! }

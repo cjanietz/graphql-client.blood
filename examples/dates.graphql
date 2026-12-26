@@ -1,0 +1,1 @@
+query Seen($at: DateTime!) { lastSeen(at: $at) }

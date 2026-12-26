@@ -52,8 +52,8 @@ priv fn stage(root: str, b: Batch, mut log: Journal)
             log.created.push(.{ name: b.name.clone(), path: path.clone() })
         }
     }
-    if b.full {
-        let nested = std.path.join(path,b.directory())
+    for parent in b.parents {
+        let nested = std.path.join(path,parent)
         if inspect_path(nested,b.name)? is .Some(stat) {
             if stat.kind != .Dir { fail problem(b.name,nested,"unsafe nested output component") }
         } else {

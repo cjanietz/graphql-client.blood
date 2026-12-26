@@ -1,0 +1,105 @@
+namespace graphql_client_codegen
+
+struct Fragment {
+    wire: str
+    condition: str
+    site: Site
+    file: str = ""
+    method: str = ""
+    bound: str = ""
+    record: str = ""
+    definition_fn: str = ""
+    syntax: graphql.Node = .{ kind: .FragmentDefinition }
+    uses: Vec<FragmentUse> = []
+    args: DslArguments = .{}
+    projection: Executable = .{}
+    approved: Vec<(u64,str,str,str)> = []
+}
+
+struct FragmentUse { name: str, spread: bool, at: Mark }
+
+struct FragmentGraph {
+    items: Vec<Fragment> = []
+    ids: Map<str,u64> = Map.new<str,u64>()
+    positions: Map<str,u64> = Map.new<str,u64>()
+    constraints: Vec<FragmentConstraint> = []
+    work: OpBudget
+}
+
+fn usage_key(origin: graphql.Origin) -> str {
+    if origin is .Source { name, span } { return "${span.start}/$name" }
+    ""
+}
+
+priv fn references(n: graphql.LocatedNode, mut item: Fragment, mut graph: FragmentGraph, mut log: Log)
+    fails { Stop } {
+    graph.work.spend(1,"fragment syntax",mut log)?
+    let node: view graphql.Node = n.syntax()
+    if node.kind == .Variable || node.kind == .FragmentSpread {
+        let .Some(name) = graphql.ast.name(node) else { fail Stop {} }
+        let mark = Mark { origin: n.origin() }
+        if node.kind == .Variable {
+            graph.positions.insert(usage_key(mark.origin),graph.constraints.len())
+            graph.constraints.push(.{})
+        }
+        item.uses.push(.{ name: name.to_owned(), spread: node.kind == .FragmentSpread, at: move mark })
+    }
+    for i in 0..node.children.len() {
+        if n.at(i) is .Some(child) { references(child,mut item,mut graph,mut log)? }
+    }
+}
+
+// Read the original indexed document. Private per-operation tag insertions
+// never change these definitions or the identities of their spread sites.
+fn collect_fragments(index: graphql.DocumentIndex, mut graph: FragmentGraph, mut log: Log) fails { Stop } {
+    for i in 0..index.fragment_count() {
+        let .Some(f) = index.fragment_at(i) else { fail Stop {} }
+        let .Some(name) = graphql.ast.name(f.syntax()) else { fail Stop {} }
+        let .Some(typ) = f.child(.TypeCondition) else {
+            log.issue("fragment","TYPE_CONDITION","Missing type condition on $name",located(f))
+            fail Stop {}
+        }
+        let .Some(parent) = graphql.ast.name(typ.syntax()) else { fail Stop {} }
+        let item = Fragment { wire: name.to_owned(), condition: parent.to_owned(), site: located(f) }
+        graph.work.at = item.site.clone()
+        references(f,mut item,mut graph,mut log)?
+        item.syntax = f.syntax().to_owned()
+        graph.items.push(move item)
+    }
+    graph.items.sort_by { a, b => a.wire.cmp(b.wire) }
+    for i in 0..graph.items.len() { graph.ids.insert(graph.items[i].wire.clone(),i) }
+}
+
+fn name_fragment(mut fragment: Fragment, mut methods: Symbols, mut paths: Symbols, mut symbols: Symbols) {
+    let wire = fragment.wire
+    let base = spelling(wire,false)
+    let stem = if base.len() > 128 {
+        "fragment_${std.enc.hex_32(std.hash.blake3(std.bytes.of_str(wire)))}"
+    } else { base.clone() }
+    fragment.file = "fragments/${paths.take(stem,wire,"fragmentFile")}.blood"
+    fragment.method = methods.take("spread_$base",wire,"spread")
+    fragment.bound = methods.take("spread_${base}_bound",wire,"spreadBinding")
+    fragment.record = symbols.take("${spelling(wire,true)}Fragment",wire,"fragment")
+    fragment.definition_fn = symbols.take("definition_$base",wire,"fragmentDefinition")
+    let unit = move fragment.projection
+    if !unit.predicates.nodes.is_empty() {
+        unit.flags = symbols.take("${fragment.record}Flags",wire,"fragmentFlags")
+    }
+    name_models(wire,fragment.record,mut unit,mut symbols,true)
+    for model in mut unit.models {
+        if model.fallback.is_none() || !model.tag.is_empty() { continue }
+        let relative = ""
+        let inside = false
+        let start = wire.len()
+        if start < model.path.len() {
+            for i in start..model.path.len() {
+                let c = model.path.byte(i)
+                if c == 60 { inside = true } else if c == 62 { inside = false }
+                else if !inside && c < 128 && (c != 46 || !relative.is_empty()) { relative.push_byte(c) }
+            }
+        }
+        model.tag_slot = .Some(unit.tag_paths.len())
+        unit.tag_paths.push(move relative)
+    }
+    fragment.projection = move unit
+}

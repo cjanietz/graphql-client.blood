@@ -1,0 +1,17 @@
+namespace sample
+
+// This exact caller must also work after changing the target to both.
+test "combined control operation identities" {
+    let v = shop.ProfileVariables { id: "42", first: 3 }
+    let op = shop.profile_with_options(v,.{},.None)?
+    assert op.request().document() == "query Profile($$id: ID!, $$first: Int!) { user(id: $$id) { name label: nickname posts(first: $$first) { title } } }"
+    let fragment = shop.profile_with_fragment(.{ id: "42", first: 3 })?
+    assert fragment.request().document() == "query ProfileWithFragment($$id: ID!, $$first: Int!) { user(id: $$id) { ...UserFields ...UserFields } } fragment UserFields on User { name label: nickname posts(first: $$first) { title } }"
+    let response = graphql_client.decode_response(op, graphql_client.RawReply.json("{\"data\":{\"user\":null}}"))?
+    let data: shop.ProfileData = graphql_client.require_data(response)?.to_owned()
+    assert data.user.is_none()
+    let patch = shop.Patch { id: "42", nickname: .Null }
+    let update = shop.update_user(.{ patch: move patch })?
+    assert update.request().document() == "mutation UpdateUser($$patch: Patch!, $$note: String = \"default\", $$notify: Boolean! = true) { updateUser(patch: $$patch, note: $$note, notify: $$notify) { id nickname } }"
+    assert shop.health()?.request().document() == "query Health { health }"
+}

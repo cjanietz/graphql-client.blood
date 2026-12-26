@@ -1,0 +1,219 @@
+namespace graphql_client_dsl
+
+/// A checked definition and the relative object paths for which its generated
+/// record needs a discriminator. Ordinals identify approved scalar positions
+/// within this one definition, independent of source offsets or filenames.
+pub struct Fragment {
+    definition: graphql.Node
+    tags: Vec<str> = []
+    approved: Vec<(u64,str,str,str)> = []
+}
+
+struct Template {
+    syntax: graphql.Node
+    condition: str
+    tags: Vec<str>
+    nodes: u64
+    usage: TemplateUsage
+    approved: Vec<(u64,str,str,str)>
+}
+
+struct TemplateUsage {
+    name_bytes: u64 = 0
+    directives: u64 = 0
+}
+
+struct Registry {
+    ids: Map<str,u64> = Map.new<str,u64>()
+    entries: Vec<Template> = []
+}
+
+// Detached validation retains node spans but never uses them for source
+// lookups. Assign unique site identifiers so multiple uses of one literal
+// or field refer to a single definition, even after inserting type tags.
+priv fn index_node(mut n: graphql.Node, depth: u64, mut next: u64, mut bytes: u64, limit: u64,
+                   mut usage: TemplateUsage)
+    fails { BuildError } {
+    if depth > 256 || next >= limit || n.value.len() > bytes {
+        fail BuildError { stage: .ParseSchema, code: "FRAGMENT_LIMIT" }
+    }
+    bytes -= n.value.len()
+    n.span = .Some(.{ start: next, end: next+1 })
+    next += 1
+    if n.kind == .Name && n.value.len() > usage.name_bytes { usage.name_bytes = n.value.len() }
+    if n.kind == .Directive {
+        usage.directives += 1
+        if graphql.ast.name(n) is .Some(k) && (k == "defer" || k == "stream") {
+            fail BuildError { stage: .Directive, code: "INCREMENTAL_DELIVERY" }
+        }
+    }
+    for child in mut n.children { index_node(mut child,depth+1,mut next,mut bytes,limit,mut usage)? }
+}
+
+fn register_fragments(move fragments: Vec<Fragment>, limits: SchemaLimits, schema_bytes: u64)
+    -> Registry fails { BuildError } {
+    let registry = Registry {}
+    let next = 0u64
+    let bytes = limits.bytes-schema_bytes
+    if fragments.len() > limits.definitions { fail BuildError { stage: .ParseSchema, code: "FRAGMENT_COUNT" } }
+    for f in move fragments {
+        let n = move f.definition
+        let start = next
+        let usage = TemplateUsage {}
+        index_node(mut n,0,mut next,mut bytes,limits.work,mut usage)?
+        let .Some(wire) = graphql.ast.name(n) else { fail BuildError { stage: .Name, code: "FRAGMENT_NAME" } }
+        if n.kind != .FragmentDefinition || registry.ids.contains(wire) {
+            fail BuildError { stage: .Selection, code: "FRAGMENT_DEFINITION", coordinate: wire.to_owned() }
+        }
+        let .Some(typ) = graphql.ast.child(n,.TypeCondition) else { fail BuildError { stage: .Shape, code: "FRAGMENT_TYPE" } }
+        let .Some(cond) = graphql.ast.name(typ) else { fail BuildError { stage: .Shape, code: "FRAGMENT_TYPE" } }
+        let condition = cond.to_owned()
+        registry.ids.insert(wire.to_owned(),registry.entries.len())
+        let approved = move f.approved
+        for a in mut approved {
+            if a.0 >= next-start { fail BuildError { stage: .SchemaLiterals, code: "FRAGMENT_LITERAL" } }
+            a.0 += start
+        }
+        registry.entries.push(.{ syntax: move n, condition: move condition, tags: move f.tags,
+                                 nodes: next-start, usage: move usage, approved: move approved })
+    }
+    move registry
+}
+
+struct Closure {
+    definitions: Vec<graphql.Node> = []
+    seen: Map<str,bool> = Map.new<str,bool>()
+    visiting: Map<str,bool> = Map.new<str,bool>()
+    literals: Map<u64,(str,str,str)> = Map.new<u64,(str,str,str)>()
+    signatures: Map<str,str> = Map.new<str,str>()
+    sites: Vec<Site> = []
+    // Record the enclosing response path of each composite selection.
+    fields: Vec<(str,u64,str)> = []
+    nested: Map<str,bool> = Map.new<str,bool>()
+    covered: Map<str,str> = Map.new<str,str>()
+    keys: Map<str,bool> = Map.new<str,bool>()
+    left: u64 = 0
+    spreads: u64 = 0
+}
+
+priv fn check_size(mut size: Size, more: Size, limits: Limits) fails { BuildError } {
+    if size.add(more,limits) is .Some(e) { fail move e }
+}
+
+priv fn Closure.visit(mut out: Closure, schema: Schema, name: str, parent: str, path: str, depth: u64,
+                      limits: Limits, mut size: Size, direct: bool, certain: bool) fails { BuildError } {
+    if out.visiting.lookup(name) == .Some(true) {
+        fail BuildError { stage: .Selection, code: "FRAGMENT_CYCLE", path: path.clone(), coordinate: name.clone() }
+    }
+    let .Some(id) = schema.registry.ids.lookup(name) else {
+        fail BuildError { stage: .Selection, code: "UNKNOWN_FRAGMENT", path: path.clone(), coordinate: name.clone() }
+    }
+    let item: view Template = schema.registry.entries[id]
+    if direct && item.condition != parent {
+        fail BuildError { stage: .Shape, code: "FRAGMENT_PARENT", path: path.clone(), coordinate: name.clone() }
+    }
+    if out.spreads >= limits.spreads || item.nodes > out.left {
+        fail BuildError { stage: .Selection, code: "FRAGMENT_LIMIT", path: path.clone() }
+    }
+    if item.usage.name_bytes > limits.name_bytes {
+        fail BuildError { stage: .Name, code: "FRAGMENT_NAME", path: path.clone() }
+    }
+    check_size(mut size,.{ directives: item.usage.directives },limits)?
+    out.left -= item.nodes
+    out.spreads += 1
+    if !out.seen.contains(name) {
+        out.seen.insert(name.clone(),true)
+        out.definitions.push(item.syntax.clone())
+        for a in item.approved { out.literals.insert(a.0,(a.1.clone(),a.2.clone(),a.3.clone())) }
+    }
+    out.visiting.insert(name.clone(),true)
+    out.walk(schema,item.syntax,item.condition,path,depth,limits,mut size,certain && item.condition == parent)?
+    out.visiting.insert(name.clone(),false)
+}
+
+// Walk logical use paths for shape checking and budgets without copying the
+// subtree into its parents. Cases and spreads introduce no response key.
+priv fn Closure.walk(mut out: Closure, schema: Schema, n: graphql.Node, parent: str, path: str, depth: u64,
+                     limits: Limits, mut size: Size, certain: bool) fails { BuildError } {
+    let .Some(set) = graphql.ast.child(n,.SelectionSet) else { fail BuildError { stage: .Shape, code: "SELECTION_SET" } }
+    for i in 0..set.children.len() {
+        let node: view graphql.Node = set.children[i]
+        let always = certain && graphql.ast.child(node,.Directives).is_none()
+        check_size(mut size,.{ selections: 1, depth: depth+1 },limits)?
+        if node.kind == .InlineFragment {
+            if graphql.ast.child(node,.TypeCondition) is .Some(t) && graphql.ast.name(t) is .Some(typ) {
+                out.walk(schema,node,typ.to_owned(),path,depth+1,limits,mut size,always && typ == parent)?
+            } else { out.walk(schema,node,parent,path,depth+1,limits,mut size,always)? }
+            continue
+        }
+        let .Some(raw) = graphql.ast.name(node) else { fail BuildError { stage: .Shape, code: "FIELD" } }
+        let name = raw.to_owned()
+        if node.kind == .FragmentSpread {
+            out.visit(schema,name,parent,path,depth+1,limits,mut size,false,always)?
+            continue
+        }
+        let .Some(response) = graphql.ast.response_key(node) else { fail BuildError { stage: .Shape, code: "FIELD" } }
+        let key = response.to_owned()
+        if always && name == "__typename" && !out.covered.contains(path) {
+            out.covered.insert(path.clone(),key.clone())
+        }
+        let site = nested_path(path,key)
+        let coordinate = "$parent.$name"
+        let v = schema.owner.view()
+        let .Some(d) = v.field(parent,name) else {
+            fail BuildError { stage: .Shape, code: "FIELD", path: move site, coordinate: move coordinate }
+        }
+        let .Some(typ) = d.type_ref() else { fail BuildError { stage: .Shape, code: "TYPE" } }
+        out.keys.insert(key.clone(),true)
+        out.signatures.insert("$site/$coordinate",typ.text())
+        out.sites.push(.{ path: site.clone(), key: move key, coordinate: move coordinate })
+        if typ.definition().is_composite() {
+            if node.span is .Some(span) { out.fields.push((site.clone(),span.start,typ.definition().name().to_owned())) }
+            out.walk(schema,node,typ.definition().name(),site,depth+1,limits,mut size,always)?
+        }
+    }
+}
+
+fn Closure.gather(mut out: Closure, schema: Schema, mut items: Vec<Selection>, path: str, depth: u64,
+                  limits: Limits, mut size: Size, certain: bool = true) fails { BuildError } {
+    for item in mut items {
+        let f: view Field = item.field
+        let always = certain && item.kind != .Case && item.directives.is_empty()
+        if item.kind == .Spread {
+            out.visit(schema,f.name,f.parent,path,depth,limits,mut size,true,always)?
+            let .Some(id) = schema.registry.ids.lookup(f.name) else { fail BuildError { stage: .Shape, code: "FRAGMENT" } }
+            for at in schema.registry.entries[id].tags {
+                let key = nested_path(path,at)
+                if !at.is_empty() { out.nested.insert(key.clone(),true) }
+                item.tag_paths.push(move key)
+            }
+        } else if !item.children.is_empty() {
+            let next = nested_path(path,f.key)
+            out.gather(schema,mut item.children,next,depth+1,limits,mut size,always)?
+        } else if always && f.name == "__typename" && !out.covered.contains(path) {
+            out.covered.insert(path.clone(),f.key.clone())
+        }
+    }
+}
+
+fn check_literals(fragments: Closure, doc: graphql.validate.ValidatedDocument, limits: Limits) fails { BuildError } {
+    let uses = doc.unchecked_literals()
+    if uses.len() != fragments.literals.len() {
+        fail BuildError { stage: .Validate, code: "UNAPPROVED_LITERAL" }
+    }
+    for i in 0..uses.len() {
+        let u = uses[i]
+        let site = u.at.syntax()
+        let .Some(span) = site.span else { fail BuildError { stage: .Validate, code: "UNAPPROVED_LITERAL" } }
+        let .Some(entry) = fragments.literals.get_view(span.start) else {
+            fail BuildError { stage: .Validate, code: "UNAPPROVED_LITERAL" }
+        }
+        let coord = if u.declaration is .Some(d) { d.coordinate() ?? "" } else { "" }
+        let .Ok(value) = graphql.print.value(site,.{ max_bytes: limits.print_bytes }) else {
+            fail BuildError { stage: .Validate, code: "UNAPPROVED_LITERAL" }
+        }
+        if u.scalar.name() != entry.0 || coord != entry.1 || value != entry.2 {
+            fail BuildError { stage: .Validate, code: "UNAPPROVED_LITERAL" }
+        }
+    }
+}

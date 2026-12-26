@@ -1,0 +1,55 @@
+{
+  "version": "17.1.0",
+  "results": {
+    "repeated": {
+      "accepted": true,
+      "structure": "Root/Document(Definitions/OperationDefinition=\"query\"(Name/Name=\"Repeated\",SelectionSet/SelectionSet(Selections/Field(Name/Name=\"viewer\",SelectionSet/SelectionSet(Selections/FragmentSpread(Name/Name=\"Card\"),Selections/FragmentSpread(Name/Name=\"Card\"))))),Definitions/FragmentDefinition(Name/Name=\"Card\",TypeCondition/NamedType(Name/Name=\"User\"),SelectionSet/SelectionSet(Selections/Field(Alias/Name=\"label\",Name/Name=\"name\"))))"
+    },
+    "nested": {
+      "accepted": true,
+      "structure": "Root/Document(Definitions/OperationDefinition=\"query\"(Name/Name=\"Nested\",VariableDefinitions/VariableDefinition(Variable/Variable(Name/Name=\"show\"),Type/NonNullType(Type/NamedType(Name/Name=\"Boolean\"))),SelectionSet/SelectionSet(Selections/Field(Name/Name=\"viewer\",SelectionSet/SelectionSet(Selections/FragmentSpread(Name/Name=\"Card\"))))),Definitions/FragmentDefinition(Name/Name=\"Card\",TypeCondition/NamedType(Name/Name=\"User\"),SelectionSet/SelectionSet(Selections/FragmentSpread(Name/Name=\"Details\"),Selections/Field(Name/Name=\"name\",Directives/Directive(Name/Name=\"include\",Arguments/Argument(Name/Name=\"if\",Value/Variable(Name/Name=\"show\")))))),Definitions/FragmentDefinition(Name/Name=\"Details\",TypeCondition/NamedType(Name/Name=\"User\"),SelectionSet/SelectionSet(Selections/Field(Alias/Name=\"identity\",Name/Name=\"id\"))))"
+    },
+    "distinctAliases": {
+      "accepted": true,
+      "structure": "Root/Document(Definitions/OperationDefinition=\"query\"(Name/Name=\"Alias\",SelectionSet/SelectionSet(Selections/Field(Name/Name=\"viewer\",SelectionSet/SelectionSet(Selections/Field(Alias/Name=\"a\",Name/Name=\"name\"),Selections/Field(Alias/Name=\"b\",Name/Name=\"other\"))))))"
+    },
+    "ordered": {
+      "accepted": true,
+      "structure": "Root/Document(Definitions/OperationDefinition=\"query\"(Name/Name=\"Order\",SelectionSet/SelectionSet(Selections/Field(Name/Name=\"viewer\",SelectionSet/SelectionSet(Selections/Field(Alias/Name=\"b\",Name/Name=\"other\"),Selections/Field(Alias/Name=\"a\",Name/Name=\"name\"))))))"
+    },
+    "merged": {
+      "accepted": true,
+      "structure": "Root/Document(Definitions/OperationDefinition=\"query\"(Name/Name=\"Merge\",VariableDefinitions/VariableDefinition(Variable/Variable(Name/Name=\"show\"),Type/NonNullType(Type/NamedType(Name/Name=\"Boolean\"))),SelectionSet/SelectionSet(Selections/Field(Name/Name=\"viewer\",SelectionSet/SelectionSet(Selections/Field(Name/Name=\"id\"))),Selections/Field(Name/Name=\"viewer\",Directives/Directive(Name/Name=\"include\",Arguments/Argument(Name/Name=\"if\",Value/Variable(Name/Name=\"show\"))),SelectionSet/SelectionSet(Selections/Field(Name/Name=\"name\"))))))"
+    },
+    "wrappers": {
+      "accepted": true,
+      "structure": "Root/Document(Definitions/OperationDefinition=\"query\"(Name/Name=\"Lists\",VariableDefinitions/VariableDefinition(Variable/Variable(Name/Name=\"matrix\"),Type/NonNullType(Type/ListType(Type/NonNullType(Type/ListType(Type/NonNullType(Type/NamedType(Name/Name=\"Int\"))))))),SelectionSet/SelectionSet(Selections/Field(Alias/Name=\"rows\",Name/Name=\"results\",Arguments/Argument(Name/Name=\"matrix\",Value/Variable(Name/Name=\"matrix\")),SelectionSet/SelectionSet(Selections/Field(Name/Name=\"id\"))))))"
+    },
+    "disjoint": {
+      "accepted": true,
+      "structure": "Root/Document(Definitions/OperationDefinition=\"query\"(Name/Name=\"Pet\",SelectionSet/SelectionSet(Selections/Field(Name/Name=\"pet\",SelectionSet/SelectionSet(Selections/Field(Name/Name=\"__typename\"),Selections/InlineFragment(TypeCondition/NamedType(Name/Name=\"Dog\"),SelectionSet/SelectionSet(Selections/Field(Alias/Name=\"sound\",Name/Name=\"bark\"))),Selections/InlineFragment(TypeCondition/NamedType(Name/Name=\"Cat\"),SelectionSet/SelectionSet(Selections/Field(Alias/Name=\"sound\",Name/Name=\"meow\"))))))))"
+    },
+    "aliasConflict": {
+      "accepted": false
+    },
+    "fragmentConflict": {
+      "accepted": false
+    },
+    "scalarWrappers": {
+      "accepted": false
+    },
+    "listWrappers": {
+      "accepted": false
+    },
+    "weakVariable": {
+      "accepted": false
+    },
+    "cycle": {
+      "accepted": false
+    },
+    "scalarLiteral": {
+      "accepted": true,
+      "structure": "Root/Document(Definitions/OperationDefinition=\"query\"(Name/Name=\"Scalar\",SelectionSet/SelectionSet(Selections/Field(Name/Name=\"find\",Arguments/Argument(Name/Name=\"key\",Value/StringValue=\"abc\")))))"
+    }
+  }
+}

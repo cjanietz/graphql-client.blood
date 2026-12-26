@@ -70,7 +70,8 @@ test "dsl strict imports and disconnected scalar mappings fail before emission" 
     log = Log { name: t.name.clone(), limit: 10 }
     let a = analyze(t,sources,false,|_,_| { false },mut log)?
     assert log.report.issues[0].severity == .Warning && log.report.issues[0].primary.source == "schema.json"
-    assert !project_schema(t,a.schema.view(),Symbols {},mut log)?.lookup("Defaults").one_of
+    let projected = project_schema(t,a.schema.view(),Symbols {},mut log)?
+    assert !projected.lookup("Defaults").one_of
     t.scalars = Map.new<str,Scalar>()
     assert (try reachable(t,sources,a,mut log)) is .Err(_)
     assert log.report.issues[1].code == "MISSING_SCALAR" && log.report.issues[1].message.contains("Token")

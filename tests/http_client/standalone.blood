@@ -1,0 +1,6 @@
+namespace sample
+
+fn fault(case: str, run: str) -> str
+        needs { graphql_client.Transport, std.tasks.Tasks, std.sys.Fs, std.sys.Clock } {
+    manual_fault(case,run)
+}

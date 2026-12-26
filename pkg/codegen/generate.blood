@@ -3,21 +3,17 @@ namespace graphql_client_codegen
 priv fn produce(t: Target, sources: Sources, full: bool, supplied: bool, checker: |str, graphql.Node| -> bool)
     -> Result<Generation, Report> {
     let log = Log { name: t.name.clone(), limit: t.limits.issues }
-    if full && t.mode == .Both {
-        log.issue("mode","UNAVAILABLE_EMITTER","Full emitter unavailable. Use generate_shared for shared types.",.{})
-        return .Err(log.finish())
-    }
     try {
         let a = analyze_for(t,sources,full,supplied,checker,mut log)?
         let plan = reachable(t,sources,a,mut log)?
-        let symbols = allocate(t,mut plan)
-        if full && t.mode == .Operations { name_operations(mut a.operations,mut symbols) }
+        let symbols = allocate_target(t,mut plan,mut a.operations,full,mut log)?
         layout(mut plan)
         let files = render(t,plan)?
-        if full && t.mode == .Dsl {
-            let s = project_schema(t,a.schema.view(),move symbols,mut log)?
+        if full && t.mode != .Dsl { render_operations(t,plan,a.operations,mut files,mut log)? }
+        if full && t.mode != .Operations {
+            let s = project_schema(t,a.schema.view(),move symbols,mut log,move a.fragments,a.fragment_work)?
             render_dsl(t,plan,s,mut files)?
-        } else if full { render_operations(t,plan,a.operations,mut files,mut log)? }
+        }
         .Ok(.{ files: move files, notices: log.finish() })
     } catch {
         Stop {} => .Err(log.finish()),
@@ -28,7 +24,7 @@ priv fn produce(t: Target, sources: Sources, full: bool, supplied: bool, checker
     }
 }
 
-/// Generate a complete operations or schema-only DSL target.
+/// Generate file operations, the schema DSL, or both in a single namespace.
 pub fn generate(target: Target, sources: Sources) -> Result<Generation, Report> {
     produce(target,sources,true,false,|_, _| { false })
 }

@@ -65,3 +65,49 @@ def verify_reference():
 
 if __name__ == "__main__":
     verify_reference()
+
+
+CORPUS = ROOT / "tests/fixtures/reference"
+REJECTIONS = {"aliasConflict": "FIELD_CONFLICT", "fragmentConflict": "FIELD_CONFLICT",
+              "scalarWrappers": "FIELD_CONFLICT", "listWrappers": "FIELD_CONFLICT",
+              "weakVariable": "VARIABLE_POSITION", "cycle": "FRAGMENT_CYCLE"}
+
+
+def stage_corpus(work):
+    from codegen import literal
+    cases = read_json(CORPUS / "cases.json")
+    schema = literal((CORPUS / "schema.graphqls").read_text())
+    lines = ['namespace combined_export', '', 'test "observe GraphQL.js comparison cases" {',
+             '    provide { std.sys.Host } {', f'        let schema = {schema}']
+    for label, document in [*cases.items(), ("strict", cases["scalarLiteral"])]:
+        allow = "true" if label == "scalarLiteral" else "false"
+        lines.append(f'        std.sys.write_text("corpus/{label}", '
+                     f'graphql_client_codegen.reference_result(schema,{literal(document)},{allow}))?')
+    (work / "pkg/combined_export/reference_tests.blood").write_text("\n".join([*lines, "    }", "}", ""]))
+    (work / "corpus").mkdir()
+
+
+def compare_corpus(results, actual):
+    require(len(results) == 14 and set(actual) == set(results) | {"strict"}, "Incomplete reference corpus")
+    require(actual["strict"] == "rejected:INVALID_SCALAR_LITERAL", "Missing strict scalar rejection")
+    for label, row in results.items():
+        accepted = row["accepted"]
+        require(type(accepted) is bool and accepted == (label not in REJECTIONS), f"{label}: acceptance differs")
+        expected_result = row["structure"] if accepted else "rejected:" + REJECTIONS[label]
+        require(actual[label] == expected_result, f"{label}: reference differs, observed {actual[label]}")
+
+
+def verify_corpus(work, mode):
+    reference = read_json(CORPUS / "graphql-js.json")
+    require(reference["version"] == "17.1.0", "Unexpected reference revision")
+    files = list((work / "corpus").iterdir())
+    actual = {f.name: f.read_text() for f in files}
+    rows = reference["results"]
+    compare_corpus(rows, actual)
+    with rejected("ordered: reference differs"):
+        compare_corpus({**rows, "ordered": rows["distinctAliases"]}, actual)
+    with rejected("cycle: acceptance differs"):
+        compare_corpus({**rows, "cycle": {"accepted": True}}, actual)
+    for path in files:
+        path.unlink()
+    print(f"GraphQL.js reference {mode}: 14 cases, strict scalar policy and changed expectations passed")

@@ -1,0 +1,18 @@
+type Query {
+  user(id: ID!): User
+  health: Boolean!
+  preview(data: ProfileData, patch: PATCH): String
+}
+
+type User {
+  id: ID!
+  name: String!
+  nickname: String
+  posts(first: Int!): [Post!]!
+}
+
+type Post { title: String! }
+
+# Both names compete with public spellings in the file operations.
+input ProfileData { extra: String }
+input PATCH { extra: String }

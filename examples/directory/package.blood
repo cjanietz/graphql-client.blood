@@ -1,0 +1,15 @@
+Package {
+    name: "sample"
+    caps: []
+    deps: [
+        Dep { name: "graphql_client", caps: [] }
+        Dep {
+            name: "html_dsl"
+            source: .Git {
+                url: "https://github.com/cjanietz/html.blood.git"
+                rev: "efd3496f52cb9e13389539e2801ebef62eeca510"
+            }
+            caps: []
+        }
+    ]
+}

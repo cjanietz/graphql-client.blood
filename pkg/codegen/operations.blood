@@ -20,6 +20,8 @@ struct Dependencies {
 struct Analysis {
     schema: graphql.schema.Schema
     operations: Vec<Dependencies> = []
+    fragments: Vec<Fragment> = []
+    fragment_work: u64 = 0
 }
 
 priv fn check_directives(at: graphql.LocatedNode, mut log: Log) fails { Stop } {
@@ -119,6 +121,18 @@ fn allowance(total: u64, count: u64, i: u64) -> u64 {
     if i < total % count { unit + 1 } else { unit }
 }
 
+// Each standalone planner retains its old work allowance. Combined output
+// shares one finite target budget, independently of parser/validator caps.
+@derive(Copy)
+struct PlanningWork { operations: u64, types: u64, selectors: u64, fragments: u64 }
+
+fn planning_work(t: Target) -> PlanningWork {
+    let n = t.limits.work
+    if t.mode != .Both { return .{ operations: n, types: n, selectors: n, fragments: 0 } }
+    .{ operations: allowance(n,4,0), types: allowance(n,4,1),
+       selectors: allowance(n,4,2), fragments: allowance(n,4,3) }
+}
+
 // Keep occurrence order and fragment spelling independent of response grouping.
 fn finalize_document(input: graphql.print.Input, name: str, share: u64, mut bytes_left: u64,
                      mut unit: Executable, mut log: Log) fails { Stop } {
@@ -139,7 +153,7 @@ fn finalize_document(input: graphql.print.Input, name: str, share: u64, mut byte
 }
 
 priv fn operations(t: Target, sources: Sources, full: bool, move schema: graphql.schema.SchemaView, index: graphql.DocumentIndex,
-                   checker: |str, graphql.Node| -> bool, mut log: Log) -> Vec<Dependencies> fails { Stop } {
+                   checker: |str, graphql.Node| -> bool, mut graph: FragmentGraph, mut log: Log) -> Vec<Dependencies> fails { Stop } {
     let limits = t.limits
     let opts = graphql.validate.Options {
         max_work: limits.work, max_spreads: limits.work, max_field_pairs: limits.work,
@@ -151,13 +165,14 @@ priv fn operations(t: Target, sources: Sources, full: bool, move schema: graphql
     }
     document_notices(t, doc, mut log)
     if log.failed { fail Stop {} }
+    if full && t.mode == .Both { collect_fragments(index,mut graph,mut log)? }
     let result: Vec<Dependencies> = []
     let bytes_left = limits.output_bytes
     for i in 0..doc.operation_count() {
         let .Some(header) = graphql.analyze.operation_at(doc, i) else { fail Stop {} }
         let .Some(label) = header.name() else { fail Stop {} }
         let name = label.to_owned()
-        let share = allowance(limits.work, doc.operation_count(), i)
+        let share = allowance(planning_work(t).operations, doc.operation_count(), i)
         let initial = if full { allowance(share,2,0) } else { share }
         let options = graphql.analyze.Options {
             max_work: initial, max_spreads: initial, max_records: initial, max_issues: limits.issues
@@ -165,8 +180,13 @@ priv fn operations(t: Target, sources: Sources, full: bool, move schema: graphql
         match move graphql.analyze.operation(doc, .Named(name.clone()), options) {
             .Ok(plan) => {
                 let item = dependencies(plan,name)
-                if full {
+                if !graph.positions.is_empty() { collect_constraints(plan,mut graph,mut log)? }
+                // Combined subsets reserve the public name footprint too. They
+                // never edit the authored tree or print suppressed operations.
+                if full || t.mode == .Both {
                     item.client = retain_plan(plan,schema,initial,mut log)?
+                }
+                if full {
                     let edits = tag_edits(t,sources,item.client,mut log)?
                     if edits.fields.is_empty() {
                         finalize_document(.Indexed(index),name,share,mut bytes_left,mut item.client,mut log)?
@@ -191,12 +211,14 @@ fn analyze_for(t: Target, sources: Sources, full: bool, supplied_checker: bool, 
     check_inputs(t, sources, supplied_checker, mut log)?
     let schema = load_schema(t, sources.schema, checker, mut log)?
     let items: Vec<Dependencies> = []
+    let graph = FragmentGraph { work: .{ name: t.name.clone(), at: .{}, left: planning_work(t).fragments } }
     if t.mode != .Dsl {
         let index = index_files(t, sources.documents, mut log)?
-        items = operations(t,sources,full,schema.view(),index,checker,mut log)?
+        items = operations(t,sources,full,schema.view(),index,checker,mut graph,mut log)?
+        if !graph.items.is_empty() { bind_fragments(mut graph,sources,mut log)? }
     }
     if log.failed { fail Stop {} }
-    Analysis { schema: move schema, operations: move items }
+    Analysis { schema: move schema, operations: move items, fragments: move graph.items, fragment_work: graph.work.left }
 }
 
 fn analyze(t: Target, sources: Sources, supplied_checker: bool, checker: |str, graphql.Node| -> bool,

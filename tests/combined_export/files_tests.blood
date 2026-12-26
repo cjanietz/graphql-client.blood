@@ -1,0 +1,11 @@
+namespace combined_export
+
+test "write direct generation fixtures" {
+    provide { std.sys.Host } {
+        for label in ["control","control_json","both","both_json","shared","names",
+                      "diamond","nodes","literal","admin"] {
+            let g = graphql_client_codegen.combined_fixture(label)?
+            for f in g.files { std.sys.write_text("direct/$label/${f.path}",f.text)? }
+        }
+    }
+}

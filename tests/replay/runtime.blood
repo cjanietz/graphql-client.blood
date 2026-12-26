@@ -1,0 +1,97 @@
+namespace sample
+
+priv fn same_request(label: str, request: graphql_client.Request) needs { std.test.Asserts } {
+    let .Ok(saved) = try std.json.Value.parse(observed(label)) else { assert false; return }
+    let .Ok(sent) = try std.json.Value.parse(request.body()) else { assert false; return }
+    assert saved == sent
+    assert (request.kind() == .Mutation) == request.document().starts_with("mutation ")
+}
+
+test "replay Profile and private options" {
+    let op = profile.profile(.{ id: "42", first: 3 })?
+    same_request("profile",op.request())
+    assert std.json.Value.parse(op.request().body())? == std.json.Value.parse(EXPECTED_REQUEST)?
+    let raw = graphql_client.RawReply.json(EXPECTED_REPLY)
+    provide { graphql_client.Recording([.Ok(raw.clone())]) } {
+        let reply = graphql_client.execute(op)?
+        let row = graphql_client.require_data(reply)?
+        assert row.user is .Some(u) && u.name == "Ada" && u.label.is_none() && u.posts.len() == 1 && u.posts[0].title == "hello"
+        assert graphql_client.RecordingLog.request_count() == 1
+    }
+    assert check_states(op)?.user is .Some(v) && v.name == "Ada" && v.label.is_none() && v.posts[0].title == "hello"
+    let none = graphql_client.RawReply.json("{\"data\":{\"user\":null}}")
+    assert graphql_client.decode_response(op,none)?.data is .Value(x) && x.user.is_none()
+    let ext = std.json.Value.parse("{\"trace\":\"meta-private\"}")?
+    let other = profile.profile_with_options(.{ id: "a\"b\\λ", first: 572 },.{},.Some(move ext))?
+    same_request("private",other.request())
+    let changed = renamed.profile(.{ id: "42", first: 3 })?
+    same_request("alias",changed.request())
+    assert (try graphql_client.decode_response(changed,raw)) is .Err(.Model(m)) && m.detail.path == [.Key("user"),.Key("display")]
+    let valid = graphql_client.RawReply.json(EXPECTED_REPLY.replace("\"label\"","\"display\""))
+    assert graphql_client.decode_response(changed,valid)?.data is .Value(data) && data.user is .Some(u) && u.display.is_none()
+}
+
+test "replay repeated and nested named fragments" {
+    let op = cards.profile_with_fragment(.{ id: "42", first: 3 })?
+    same_request("cards",op.request())
+    let reply = graphql_client.decode_response(op,graphql_client.RawReply.json(EXPECTED_REPLY))?
+    let data = graphql_client.require_data(reply)?
+    assert data.user is .Some(u) && u.name == "Ada" && u.label.is_none() && u.posts[0].title == "hello"
+    let grouped = nested.nested(.{ show: true, trace: "private-trace" })?
+    same_request("nested",grouped.request())
+    assert grouped.request().document().count("__typename") == 1
+    let response = graphql_client.decode_response(grouped,graphql_client.RawReply.json(NODE_REPLY))?
+    let rows = graphql_client.require_data(response)?.nodes
+    assert rows[0] is .User(v) && v.id == "1" && v.name is .Present("Ada") && v.gql_type == "User"
+    assert rows[1] is .Unknown { type_name, common } && type_name == "Team" && common.id == "2" && common.gql_type == "Team"
+}
+
+test "replay conditional alias skipped or null" {
+    for show in [false,true] {
+        let op = conditional.conditional(.{ id: "42", show })?
+        let raw = if show { response_with("{\"user\":{\"name\":\"Ada\",\"label\":null}}") }
+                  else { graphql_client.RawReply.json("{\"data\":{\"user\":{\"name\":\"Ada\"}}}") }
+        let result = graphql_client.decode_response(op,raw)?
+        let .Value(data) = result.data else { assert false; return }
+        let .Some(user) = data.user else { assert false; return }
+        assert user.name == "Ada"
+        if show {
+            same_request("conditional",op.request())
+            assert user.label is .Present(.None)
+            context(result.errors,result.extensions,result.meta)
+        } else { assert user.label is .Skipped }
+    }
+}
+
+test "replay UpdateUser, omission and mapped patch" {
+    let change = update.update_user(.{ patch: .{ id: "42", nickname: .Null }, notify: .Value(false), note: .Value("") })?
+    same_request("update",change.request())
+    let raw = graphql_client.RawReply.json("{\"data\":{\"updateUser\":{\"id\":\"42\",\"nickname\":null}}}")
+    assert graphql_client.decode_response(change,raw)?.data is .Value(row) && row.update_user.id == "42" && row.update_user.nickname.is_none()
+    let omitted = update.update_user(.{ patch: .{ id: "42" } })?
+    assert omitted.request().variables() == std.json.Value.parse("{\"patch\":{\"id\":\"42\"}}")?
+    assert omitted.request().document() == change.request().document()
+    lost(change)
+    let patch = write.Patch { id: "42", nickname: .Null, notify: .Value(false), tags: .Value(["a","b"]),
+                              count: .Value(0), state: .Value(.On), at: .Value(.{ epoch: 7 }) }
+    let op = write.write(.{ patch: move patch, by: .Slug("ada"), date: .{ epoch: 8 } })?
+    same_request("write",op.request())
+    let body = "{\"data\":{\"write\":{\"state\":\"PAUSED\",\"at\":\"d:9\"}}}"
+    let receipt = graphql_client.decode_response(op,graphql_client.RawReply.json(body))?
+    let saved = graphql_client.require_data(receipt)?.write
+    assert saved.at.label == "d:9" && saved.state is .Unknown("PAUSED")
+}
+
+test "replay repeated mutation preserves both orders and sends once" {
+    for early in [false,true] {
+        let op = order.order(.{ early })?
+        same_request(if early { "order" } else { "late" },op.request())
+        let raw = graphql_client.RawReply.json("{\"data\":{\"a\":true,\"b\":false}}")
+        provide { graphql_client.Recording([.Ok(move raw)]) } {
+            let reply = graphql_client.execute(op)?
+            assert reply.data is .Value(row) && row.a && !row.b
+            assert graphql_client.RecordingLog.request_count() == 1
+        }
+        lost(op)
+    }
+}

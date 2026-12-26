@@ -1,0 +1,28 @@
+namespace graphql_client_dsl
+
+/// A spread's generated record reader starts at the containing object.
+/// In particular, its definition name is never a JSON member or path segment.
+pub struct Spread<R> { priv reader: R }
+
+impl<T,R: graphql_client.Reader<T>> Projection<T> for Spread<R> {
+    fn project(spread: Self, data: std.json.Value, typename: str) -> T fails { graphql_client.DecodeError } {
+        spread.reader.read(data)?
+    }
+}
+
+impl<R: BindTags> BindTags for Spread<R> {
+    fn bind_tags(mut spread: Self, keys: Vec<str>, mut cursor: u64) {
+        spread.reader.bind_tags(keys,mut cursor)
+    }
+}
+
+pub fn spread<P,T,R: graphql_client.Reader<T>>(scope: P, parent: str, name: str, limits: Limits,
+        move bindings: Arguments, move reader: R) -> Pick<P,T,Spread<R>> {
+    let member = Field { parent: parent.clone(), name: name.clone(), signature: "", key: "",
+                         arguments: move bindings, limits }
+    let tree = wrap(move member,Selections.empty(),.Spread)
+    if !valid_name(name,limits.name_bytes) || name == "on" {
+        tree.error = .Some(.{ stage: .Name, code: "FRAGMENT_NAME", coordinate: parent.clone() })
+    }
+    .{ tree: move tree, reader: .{ parent: parent.clone(), projection: .{ reader: move reader } } }
+}

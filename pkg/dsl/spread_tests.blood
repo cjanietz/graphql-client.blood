@@ -1,0 +1,89 @@
+namespace graphql_client_dsl
+
+priv struct UserScope {}
+
+priv fn labels() -> Pick<UserScope,Option<str>,Spread<Key<graphql_client.Nullable<graphql_client.StringReader>>>> {
+    let reader = key("User","label",graphql_client.nullable(graphql_client.StringReader {}))
+    spread(UserScope {},"User","Labels",.{},Arguments.empty(),move reader)
+}
+
+test "dsl spread reads the parent for each active occurrence" {
+    let name = field(UserScope {},.{ parent: "User", name: "name", key: "name", signature: "String!" },
+                     graphql_client.StringReader {})
+    let pick = select3(move name,labels().include_if(true),labels().skip_if(true).include_if(true))
+    let obj = std.json.Value.parse("{\"name\":\"Ada\",\"label\":null}")?
+    let row: (str,graphql_client.Presence<Option<str>>,graphql_client.Presence<Option<str>>) = pick.reader().read(obj)?
+    assert row.0 == "Ada" && row.1 is .Present(.None) && row.2 is .Skipped
+    let empty = std.json.Value.parse("{}")?
+    let disabled = labels().include_if(false)
+    assert disabled.reader().read(empty)? is .Skipped
+    let missing = labels()
+    assert (try missing.reader().read(empty)) is .Err(e) && e.path == [.Key("label")] && e.actual.is_none()
+}
+
+test "dsl spread error includes only the real keys and list indices" {
+    let reader = key("User","posts",graphql_client.list(key("Post","title",graphql_client.StringReader {})))
+    let pick = spread(UserScope {},"User","Posts",.{},Arguments.empty(),move reader)
+    let obj = std.json.Value.parse("{\"posts\":[{\"title\":\"first\"},{\"title\":3}]}")?
+    let outcome: Result<Vec<str>,graphql_client.DecodeError> = try pick.reader().read(obj)
+    assert outcome is .Err(e) && e.path == [.Key("posts"),.Index(1),.Key("title")]
+}
+
+priv fn page_claims(first: i64) -> Arguments {
+    let args = Arguments.empty()
+    args.omit("note","String")
+    args.add("first","Int!",.Ok(std.json.Value.from_i64(first)))
+    move args
+}
+
+test "dsl fragment declaration slots retain omissions and reserved names" {
+    let vars = Variables { limits: .{}, left: 1024 }
+    let item: Pick<UserScope,str,Spread<Key<graphql_client.StringReader>>> = spread(UserScope {},"User","Card",.{},page_claims(3),key("User","name",graphql_client.StringReader {}))
+    vars.reserve_set(item.tree.items)
+    let auto = Variables { limits: .{}, left: 1024 }
+    auto.reserve_set(item.tree.items)
+    let first = Arguments.empty()
+    first.add("first","Int!",.Ok(std.json.Value.from_i64(5)))
+    let node = graphql.Node { kind: .Field }
+    auto.arguments(move first,"earlier",mut node)?
+    assert auto.definitions[0].name == "first_2"
+    vars.claim(page_claims(3),"user.Left")?
+    vars.claim(page_claims(3),"user.Right")?
+    assert vars.definitions.len() == 2 && vars.syntax.len() == 2
+    assert vars.definitions[0].name == "note" && vars.definitions[1].name == "first"
+    provide { graphql_client.Recording([]) } {
+        let .Err(e) = try vars.claim(page_claims(92837),"user.Other") else { assert false; return }
+        assert e.code == "VARIABLE_CONFLICT" && e.variable == "first"
+        assert e.path == "user.Other.first" && e.related == "user.Left.first" && !"$e".contains("92837")
+        let explicit = Arguments.empty()
+        explicit.add("note","String",.Ok(.Null))
+        assert (try vars.claim(move explicit,"user.Explicit")) is .Err(err) && err.code == "VARIABLE_CONFLICT"
+        assert graphql_client.RecordingLog.request_count() == 0
+    }
+    assert vars.json.finish() == std.json.Value.parse("{\"first\":3}")?
+}
+
+priv struct FilterMarker {}
+
+priv fn bound_claim(name: str, move value: std.json.Value, constant: str) -> Arguments {
+    let args = Arguments.empty()
+    let handle = variable<FilterMarker>(name,"Filter!",.Ok(move value),.Some(constant.clone()))
+    args.share("filter","Filter!",handle)
+    move args
+}
+
+test "dsl fragment handle claims compare names defaults types and structured values" {
+    let vars = Variables { limits: .{}, left: 4096 }
+    let one = std.json.Value.parse("{\"a\":true,\"b\":[1,2]}")?
+    let two = std.json.Value.parse("{\"b\":[1,2],\"a\":true}")?
+    vars.claim(bound_claim("filter",one.clone(),"{ a: true }"),"A")?
+    vars.claim(bound_claim("filter",two.clone(),"{a:true}"),"B")?
+    assert vars.definitions.len() == 1
+    assert (try vars.claim(bound_claim("different",one.clone(),"{a:true}"),"C")) is .Err(e) && e.code == "FRAGMENT_VARIABLE_NAME"
+    assert (try vars.claim(bound_claim("filter",one.clone(),"{a:false}"),"D")) is .Err(e) && e.code == "VARIABLE_CONFLICT"
+    let different = std.json.Value.parse("{\"a\":true,\"b\":[2,1]}")?
+    assert (try vars.claim(bound_claim("filter",move different,"{a:true}"),"E")) is .Err(e) && e.code == "VARIABLE_CONFLICT"
+    let types = Arguments.empty()
+    types.add("filter","Other!",.Ok(move one))
+    assert (try vars.claim(move types,"F")) is .Err(e) && e.code == "VARIABLE_CONFLICT"
+}

@@ -52,9 +52,9 @@ def dsl_checks(cli, root, direct):
         configure(app, dict(item, documents=["must-never-open.graphql"]))
         for verb in ("check", "generate"):
             cli.call(root, verb, *args, status=2, readonly=app, expect=("DOCUMENTS",))
-        configure(app, item, target("zulu", mode="both", documents=["unavailable.graphql"]))
+        configure(app, item, dict(item, name="zulu", out="generated/zulu", mode="both", documents=["missing.graphql"]))
         for verb in ("check", "generate"):
-            cli.call(root, verb, "--config", str(config), readonly=app, status=2, expect=("zulu", "unavailable"))
+            cli.call(root, verb, "--config", str(config), readonly=app, status=2, expect=("zulu", "missing.graphql"))
             cli.call(root, verb, *args, readonly=app, expect=("shop full current",))
 
 

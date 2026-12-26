@@ -5,6 +5,7 @@ namespace graphql_client_dsl
 pub struct Limits {
     depth: u64 = 64
     selections: u64 = 10000
+    spreads: u64 = 10000
     directives: u64 = 10000
     bindings: u64 = 10000
     binding_bytes: u64 = 1048576

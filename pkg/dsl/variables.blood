@@ -11,6 +11,8 @@ struct Variables {
     indices: Map<str,u64> = Map.new<str,u64>()
     suffixes: Map<str,u64> = Map.new<str,u64>()
     paths: Vec<str> = []
+    // Declarations can outnumber JSON members when a fragment omits a value.
+    bindings: Vec<Option<u64>> = []
     definitions: Vec<Definition> = []
     syntax: Vec<graphql.Node> = []
     json: std.json.ObjectBuilder = std.json.object()
@@ -33,6 +35,9 @@ fn Variables.reserve(mut vars: Variables, args: Arguments) {
 fn Variables.reserve_set(mut vars: Variables, items: Vec<Selection>) {
     for item in items {
         vars.reserve(item.field.arguments)
+        if item.kind == .Spread {
+            for a in item.field.arguments.items { vars.reserved.insert(a.name.clone(),true) }
+        }
         for d in item.directives { vars.reserve(d.args) }
         if !item.children.is_empty() { vars.reserve_set(item.children) }
     }
@@ -112,9 +117,15 @@ priv fn fits(v: std.json.Value, depth: u64, mut left: u64) -> bool {
     }
 }
 
-priv fn Variables.assign(mut vars: Variables, move a: Argument, path: str) -> graphql.Node fails { BuildError } {
+priv fn Variables.register(mut vars: Variables, move a: Argument, path: str, spread: bool) -> str fails { BuildError } {
     let site = nested_path(path,a.name)
-    let name = if a.explicit is .Some(n) { n.clone() } else { vars.allocate(a.name,site)? }
+    if spread && a.explicit is .Some(n) && n != a.name {
+        fail BuildError { stage: .Variables, code: "FRAGMENT_VARIABLE_NAME", path: move site, variable: a.name.clone() }
+    }
+    if a.omitted && (!spread || a.signature.ends_with("!")) {
+        fail BuildError { stage: .Variables, code: "REQUIRED_VARIABLE", path: move site, variable: a.name.clone() }
+    }
+    let name = if spread { a.name.clone() } else if a.explicit is .Some(n) { n.clone() } else { vars.allocate(a.name,site)? }
     if !valid_name(name,vars.limits.name_bytes) {
         fail BuildError { stage: .Variables, code: "VARIABLE_NAME", path: move site }
     }
@@ -133,12 +144,14 @@ priv fn Variables.assign(mut vars: Variables, move a: Argument, path: str) -> gr
         fallback = .Some(move tree.root)
         literal = .Some(move printed)
     }
-    if !fits(a.value,0,mut vars.left) {
+    if !a.omitted && !fits(a.value,0,mut vars.left) {
         fail BuildError { stage: .Variables, code: "BINDING_BYTES", path: move site, variable: move name }
     }
     if vars.indices.lookup(name) is .Some(id) {
         let prior = vars.definitions[id]
-        if prior.signature != a.signature || prior.default_literal != literal || !same(vars.json.values.get(id),a.value) {
+        let equal = if vars.bindings[id] is .Some(pos) { !a.omitted && same(vars.json.values.get(pos),a.value) }
+                    else { a.omitted }
+        if prior.signature != a.signature || prior.default_literal != literal || !equal {
             fail BuildError { stage: .Variables, code: "VARIABLE_CONFLICT", path: move site,
                 variable: move name, related: vars.paths[id].clone() }
         }
@@ -157,12 +170,25 @@ priv fn Variables.assign(mut vars: Variables, move a: Argument, path: str) -> gr
         vars.paths.push(move site)
         vars.definitions.push(.{ name: name.clone(), signature: move a.signature, default_literal: move literal })
         vars.syntax.push(move definition)
-        graphql_client.put_member(mut vars.json,name,move a.value)
+        if a.omitted { vars.bindings.push(.None) }
+        else {
+            vars.bindings.push(.Some(vars.json.values.len()))
+            graphql_client.put_member(mut vars.json,name,move a.value)
+        }
     }
-    .{ role: .Arguments, kind: .Argument, children: [name_node(a.name),reference(name,.Value)] }
+    move name
+}
+
+fn Variables.claim(mut vars: Variables, move args: Arguments, path: str) fails { BuildError } {
+    if move args.error is .Some(e) { e.path = nested_path(path,e.path); fail move e }
+    for a in move args.items { let _ = vars.register(move a,path,true)? }
 }
 
 fn Variables.arguments(mut vars: Variables, move args: Arguments, path: str, mut node: graphql.Node) fails { BuildError } {
     if move args.error is .Some(e) { e.path = nested_path(path,e.path); fail move e }
-    for a in move args.items { node.children.push(vars.assign(move a,path)?) }
+    for a in move args.items {
+        let key = name_node(a.name)
+        let name = vars.register(move a,path,false)?
+        node.children.push(.{ role: .Arguments, kind: .Argument, children: [move key,reference(name,.Value)] })
+    }
 }

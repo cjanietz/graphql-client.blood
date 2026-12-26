@@ -21,6 +21,7 @@ struct Argument {
     explicit: Option<str> = .None
     default_literal: Option<str> = .None
     value: std.json.Value
+    omitted: bool = false
 }
 
 pub struct Arguments {
@@ -29,6 +30,21 @@ pub struct Arguments {
 }
 
 pub fn Arguments.empty() -> Arguments { .{} }
+
+/// A checked-in fragment retains its variable reference when a nullable
+/// binding is omitted. A normal omitted field argument has no reference.
+pub fn Arguments.omit(mut args: Arguments, name: str, signature: str) {
+    args.items.push(.{ name: name.clone(), signature: signature.clone(), value: .Null, omitted: true })
+}
+
+/// Generated fragment guards use the same encoded value for direct and
+/// explicit handles. Errors are carried by the selection to finalization.
+pub fn Arguments.condition(args: Arguments, name: str) -> bool {
+    for arg in args.items {
+        if arg.name == name { return arg.value is .Bool { value } && value }
+    }
+    false
+}
 
 pub fn Arguments.add(mut args: Arguments, name: str, signature: str, move encoded: Result<std.json.Value,BuildError>) {
     if args.error.is_some() { return }

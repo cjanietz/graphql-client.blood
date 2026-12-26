@@ -1,0 +1,10 @@
+namespace sample
+
+test "combined preview accepts the schema-only declarations" {
+    let api = shop.Api.new()?
+    let op = api.query("Preview") { q =>
+        q.preview(.{ data: .Value(.{ extra: .Value("ok") }), patch: .Value(.{ extra: .Null }) })
+    }?
+    assert op.request().variables() == std.json.Value.parse("{\"data\":{\"extra\":\"ok\"},\"patch\":{\"extra\":null}}")?
+    assert op.request().document().contains("$$data: ProfileData") && op.request().document().contains("$$patch: PATCH")
+}

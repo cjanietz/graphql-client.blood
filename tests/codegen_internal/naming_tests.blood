@@ -1,5 +1,11 @@
 namespace graphql_client_codegen
 
+priv fn allocate(t: Target, mut plan: Plan) {
+    let ops: Vec<Dependencies> = []
+    let log = Log { name: t.name.clone(), limit: 1 }
+    assert (try allocate_target(t,mut plan,mut ops,false,mut log)).is_ok()
+}
+
 priv fn allocated(mode: Mode) -> Plan {
     let t = target_for(mode)
     let .Ok(plan) = plan_for(t,sample_inputs(mode)) else { assert false; return .{} }

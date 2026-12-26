@@ -1,32 +1,33 @@
 namespace sample
 
-// Only this measurement host can read the clock or write standard output.
-priv fn measure() -> str needs { std.sys.Clock } fails { graphql_client_dsl.BuildError } {
-    let count = 200u64
-    let before = std.sys.Clock.now()
-    let api = shop.Api.new()?
-    let ready = std.sys.Clock.now()
-    let short = 0u64
-    for _ in 0..count {
-        let op = api.query("Walk") { q => q.start { a => a.next { b => b.id() } } }?
-        short += op.request().document().len()
-    }
-    let middle = std.sys.Clock.now()
-    let deep = 0u64
-    for _ in 0..count {
-        let op = api.query("Walk") { q => q.start { a =>
-            a.next { b => b.next { c => c.next { d => d.next { e =>
-                e.next { f => f.next { g => g.next { h => h.next { i => i.id() } } } }
-            } } } }
-        } }?
-        deep += op.request().document().len()
-    }
-    let after = std.sys.Clock.now()
-    "$count $short $deep ${ready-before} ${middle-ready} ${after-middle}\n"
-}
-
+// The benchmark expands one copy of this block per typed caller. Build and
+// decode loops share no constructors or response parsing inside each other.
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Stdio } {
-    let result = measure() ?? return 1
-    std.sys.Stdio.write_out(result) ?? return 2
+    let count = 200u64
+    @INIT@
+    // BEGIN CASE
+    {
+        let expected = @WIRE@
+        let raw = graphql_client.RawReply.json(@REPLY@)
+        let fixed = @BUILD@ ?? return 2
+        if fixed.request().body() != expected { return 3 }
+        let bytes = 0u64
+        let start = std.sys.Clock.now()
+        for _ in 0..count {
+            let op = @BUILD@ ?? return 4
+            if op.request().body() != expected { return 5 }
+            bytes += op.request().body().len()
+        }
+        let constructed = std.sys.Clock.now()
+        let decoded = 0u64
+        for _ in 0..count {
+            let reply = graphql_client.decode_response(fixed,raw) ?? return 6
+            let data = graphql_client.require_data(reply) ?? return 7
+            @VERIFY@
+        }
+        let end = std.sys.Clock.now()
+        std.sys.Stdio.write_out("@KEY@ $count $bytes $decoded ${constructed-start} ${end-constructed}\n") ?? return 9
+    }
+    // END CASE
     0
 }

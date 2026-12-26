@@ -8,8 +8,7 @@ priv fn add_file(path: str, move b: Buffer, mut left: u64, mut files: Vec<File>)
 }
 
 fn render_dsl(t: Target, plan: Plan, s: DslSchema, mut files: Vec<File>) fails { OutputLimit } {
-    let left = t.limits.output_bytes
-    for f in files { left -= f.text.len() }
+    let left = output_remaining(t.limits.output_bytes,files)?
     for role in ["api","schema","arguments","readers","variables","directives","selections"] {
         let b = Buffer { ns: t.ns.clone(), left, dsl: true }
         match role {
@@ -39,6 +38,11 @@ fn render_dsl(t: Target, plan: Plan, s: DslSchema, mut files: Vec<File>) fails {
         let b = Buffer { ns: t.ns.clone(), left, dsl: true }
         emit_scope(s,plan,d,mut b)?
         add_file(d.file,move b,mut left,mut files)
+    }
+    for f in s.fragments {
+        let b = Buffer { ns: t.ns.clone(), left, fragment: true }
+        emit_fragment(s,f,plan,mut b)?
+        add_file(f.file,move b,mut left,mut files)
     }
     files.sort_by { a, b => a.path.cmp(b.path) }
 }

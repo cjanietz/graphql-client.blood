@@ -1,6 +1,6 @@
 namespace graphql_client_codegen
 
-priv fn operand(id: u64) -> str {
+fn operand(id: u64) -> str {
     if id == 0 { "false" } else if id == 1 { "true" } else { "g$id" }
 }
 

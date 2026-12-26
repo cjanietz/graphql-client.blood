@@ -183,7 +183,7 @@ priv fn schema_roots(v: graphql.schema.SchemaView, mut leaves: Vec<Need>) -> Vec
 fn reachable(t: Target, sources: Sources, a: Analysis, mut log: Log) -> Plan fails { Stop } {
     let v = a.schema.view()
     let plan = Plan {}
-    let left = t.limits.work
+    let left = planning_work(t).types
     let selected: Vec<Need> = []
     for op in a.operations {
         for u in op.variables {

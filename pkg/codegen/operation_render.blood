@@ -16,8 +16,8 @@ priv fn result_type(plan: Plan, unit: Executable, field: Selected) -> str {
     move name
 }
 
-priv fn emit_records(plan: Plan, unit: Executable, mut b: Buffer) fails { OutputLimit } {
-    if !unit.bindings.is_empty() {
+fn emit_records(plan: Plan, unit: Executable, mut b: Buffer) fails { OutputLimit } {
+    if !unit.variables.is_empty() {
         b.put("\npub struct ${unit.variables} {\n")?
         for v in unit.bindings {
             let m = v.member
@@ -44,9 +44,8 @@ priv fn emit_records(plan: Plan, unit: Executable, mut b: Buffer) fails { Output
 }
 
 fn render_operations(t: Target, plan: Plan, ops: Vec<Dependencies>, mut files: Vec<File>, mut log: Log)
-    fails { Stop } {
-    let left = t.limits.output_bytes
-    for f in files { left -= f.text.len() }
+    fails { Stop, OutputLimit } {
+    let left = output_remaining(t.limits.output_bytes,files)?
     for op in ops {
         let b = Buffer { ns: t.ns.clone(), left: left, operation: true }
         try {

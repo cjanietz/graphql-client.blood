@@ -98,11 +98,14 @@ fn verify_projection(t: Target, mut s: DslSchema, text: str, mut log: Log) fails
     s.sdl = text.clone()
 }
 
-fn project_schema(t: Target, v: graphql.schema.SchemaView, move symbols: Symbols, mut log: Log)
+fn project_schema(t: Target, v: graphql.schema.SchemaView, move symbols: Symbols, mut log: Log,
+                  move fragments: Vec<Fragment> = [], fragment_work: u64 = 0)
     -> DslSchema fails { Stop, OutputLimit } {
     let schema = dsl_schema(t,v,mut log)?
     let text = validation_sdl(schema,t.limits.output_bytes)?
     verify_projection(t,mut schema,text,mut log)?
+    if !fragments.is_empty() { project_fragments(t,v,text,mut fragments,fragment_work,mut log)? }
+    schema.fragments = move fragments
     name_dsl(mut schema,move symbols)
     move schema
 }
@@ -115,5 +118,14 @@ fn emit_validation(s: DslSchema, mut b: Buffer) fails { OutputLimit } {
         if i > 0 { b.put(",")? }
         b.put("\n        (${quote(item.0)}, ${quote(item.1)}, ${quote(item.2)})")?
     }
-    b.put("], limits)?\n}\n")?
+    b.put("], limits")?
+    if !s.fragments.is_empty() {
+        b.put(", [")?
+        for i in 0..s.fragments.len() {
+            if i > 0 { b.put(", ")? }
+            b.put("${s.fragments[i].definition_fn}()")?
+        }
+        b.put("]")?
+    }
+    b.put(")?\n}\n")?
 }

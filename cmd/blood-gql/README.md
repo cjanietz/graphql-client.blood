@@ -48,9 +48,10 @@ Install the [DSL](../../pkg/dsl/README.md) and compile all the generated
 and configuration stay on the generation side.
 
 Add `--shared-only` to either command for shared types and conversions in
-`operations`, `dsl` or `both` mode. Full `both` output remains unavailable.
-A batch requesting it exits 2 before publication. Select a supported target
-with `--target` to generate it independently.
+any mode. For full `both`, supply schema and document patterns as for
+`operations` and install the DSL alongside the runtime. Compile the shared
+files, `operations/`, `dsl/` and, when there are named fragments, `fragments/`
+in the configured namespace. Use a single output root for this target.
 
 | Exit status | Meaning |
 | --- | --- |
@@ -80,9 +81,12 @@ Commit the generated sources with `.blood-gql-files.json`. Shared-only output
 uses version 1. Full output uses version 2 with generator compatibility
 version 1 and GraphQL printer version 1. Operations use scope `full` and roles
 `shared` and `operation`. Selectors use scope `dsl` and roles `shared` and `dsl`.
-Each directory has one inventory recording the target name, scope, sorted
-paths, roles and BLAKE3 hashes over exact bytes. Changing between full modes
-requires a separate output directory or retiring the old target first.
+A combined target uses scope `both` and the additional role `fragment` for
+named fragment selectors. The single inventory records the target name, scope,
+sorted paths, roles and BLAKE3 hashes over exact bytes. Each inventory must
+fit in 1 MiB. A full refresh can promote shared output to any mode and either
+standalone mode to `both`. Use a separate root or retire the old output to
+switch between standalone modes or return to one API after promotion.
 A file is owned only when its
 inventory entry, hash and generated marker agree. An identical but unowned file
 still causes a conflict. Review local edits and move them aside before regenerating.
@@ -129,6 +133,41 @@ and remove only the newly owned `dsl/` or `operations/` files. Restore the previ
 shared files and matching inventory together with the previous caller and CI
 command. Keep unrelated files. Run `check --shared-only` against the original
 inputs to verify restoration.
+
+### Promote operations to combined output
+
+Run this rehearsal in a fresh copy of the Profile fixture with the first
+configuration above. Keep the saved tree outside the project. The first
+combined check exits 1 because the new API is missing. In a real application,
+add the DSL dependency and any newly required scalar codecs before compiling.
+
+```sh
+/tmp/blood-gql generate --target shop
+/tmp/blood-gql check --target shop
+saved=$(mktemp -d "${TMPDIR:-/tmp}/blood-gql.XXXXXX")
+cp -R generated/shop "$saved/operations"
+sed 's/"mode": "operations"/"mode": "both"/' graphql-client.json > combined.json
+/tmp/blood-gql check --config combined.json --target shop || test "$?" -eq 1
+/tmp/blood-gql generate --config combined.json --target shop
+/tmp/blood-gql check --config combined.json --target shop
+/tmp/blood-gql check --config combined.json --target shop --shared-only
+```
+
+The last check verifies the integrity of existing owned files and compares
+only shared sources. It can pass after a fragment edit. Run the full check
+in CI. A shared-only write that would change shared output exits 2.
+
+To undo this rehearsal in the same shell, first confirm the full tree is
+current and there are no new user files or local edits to merge. Keep the
+combined tree for review and restore the original inventory with its files.
+In an application also restore the matching callers, dependencies and lock.
+
+```sh
+/tmp/blood-gql check --config combined.json --target shop
+mv generated/shop "$saved/combined"
+cp -R "$saved/operations" generated/shop
+/tmp/blood-gql check --target shop
+```
 
 ### Recover from write failures
 

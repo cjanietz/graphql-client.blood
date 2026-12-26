@@ -13,7 +13,8 @@ from urllib.parse import parse_qsl, urlsplit
 
 from checks import CheckError, rejected, require, run
 from example_generation import generate_examples
-from http_checks import Evidence, check_profile, read_evidence, stage_client, verify_offline
+from http_checks import (CALLERS, COMBINED, STAGES, Evidence, check_offline, check_profile, proof_tokens,
+                         read_evidence, stage_client, verify_offline)
 from http_peers import CASES, HOST, peer
 from http_server import build_server, install_schema
 from profile import compare_request
@@ -176,14 +177,14 @@ def check_exchange(evidence, label, case):
         raise CheckError(f"{label}: malformed exchange") from error
 
 
-def run_live(server, client, work, mode, name):
+def run_live(server, client, work, mode, name, reference_token):
     """A fresh listener per caller has no golden inputs. Count only real exchanges."""
     label = f"HTTP {mode} {name} live"
     with listener(server, label) as (port, directory, child):
         for sequence, case in enumerate(("restricted", "post", "get", "denied", "invalid", "partial")):
             scratch = work / case
             scratch.mkdir(parents=True)
-            token = secrets.token_hex(16)
+            token = reference_token if case == "post" else secrets.token_hex(16)
             context = f"{label} {case}"
             result = invoke(client, scratch, port, token, case, context)
             if case == "restricted":
@@ -206,7 +207,7 @@ def check_stage(stage, evidence, label):
     if stage == "live":
         check_exchange(evidence, label, "post")
     else:
-        check_profile(read_evidence(evidence.client, evidence.token, label), label)
+        check_offline(read_evidence(evidence.client, evidence.token, label), label)
 
 
 def check_controls(stage, evidence, label):
@@ -224,6 +225,9 @@ def check_controls(stage, evidence, label):
         with rejected(f"{label}: typed result differs"):
             check_stage(stage, client, label)
         if stage != "live":
+            path.write_text(json.dumps(dict(actual, reply=None)))
+            with rejected(f"{label}: raw reply differs"):
+                check_stage(stage, client, label)
             actual["request"]["query"] += " "
             path.write_text(json.dumps(actual))
             with rejected(f"{label}: query differs"):
@@ -251,28 +255,48 @@ def check_controls(stage, evidence, label):
             check_stage(stage, fresh, label)
 
 
-def verify_six(observations, mode):
-    required = {(name, stage) for name in CONSUMERS for stage in ("recording", "stub", "live")}
-    require(set(observations) == required, f"HTTP {mode}: missing or extra observations {required ^ set(observations)}")
-    tokens = set()
+def check_group(observations, tokens, mode, callers):
+    required = {(name, stage) for name in callers for stage in STAGES}
+    require(len(required) == 6 and set(observations) == required, f"HTTP {mode}: missing or extra observations")
+    seen = set()
     for (name, stage), evidence in observations.items():
         label = f"HTTP {mode} {name} {stage}"
-        require(evidence.token not in tokens, f"{label}: repeated run identifier")
-        tokens.add(evidence.token)
+        require(evidence.token not in seen, f"{label}: repeated run identifier")
+        require(evidence.token == tokens[name, stage], f"{label}: wrong caller or run")
+        seen.add(evidence.token)
         check_stage(stage, evidence, label)
+
+
+def verify_six(observations, tokens, mode, callers):
+    check_group(observations, tokens, mode, callers)
+    for (name, stage), evidence in observations.items():
+        label = f"HTTP {mode} {name} {stage}"
         check_controls(stage, evidence, label)
-    print(f"HTTP {mode}: all six Profile observations and negative controls passed")
+        key = name, stage
+        other = callers[1] if name == callers[0] else callers[0]
+        damage = observations.copy()
+        del damage[key]
+        with rejected(f"HTTP {mode}: missing or extra observations"):
+            check_group(damage, tokens, mode, callers)
+        damage[key] = observations[other, stage]
+        with rejected(f"{label}: wrong caller or run"):
+            check_group({key: damage[key], **damage}, tokens, mode, callers)
+        with rejected(f"{label}: wrong caller or run"):
+            check_group(observations, {**tokens, key: secrets.token_hex(16)}, mode, callers)
+    print(f"HTTP {mode} {', '.join(callers)}: all six Profile observations and negative controls passed")
 
 
-def verify_faults(binary, mode):
+def verify_fault_cases(binary, mode, caller=None):
     require(len(CASES) == 9, f"HTTP faults {mode}: incomplete peer selection")
     for case, category in CASES.items():
-        label = f"HTTP fault {mode} {case}"
+        if caller and case not in ("lost", "withheld", "cancel", "malformed"):
+            continue
+        label = f"HTTP fault {mode} {caller or 'probe'} {case}"
         token = secrets.token_hex(16)
         with TemporaryDirectory(prefix="graphql-client-peer-") as temp:
             directory = Path(temp)
             with peer("target", directory, token) as sink:
-                with peer(case, directory, token, sink.port) as source:
+                with peer(case, directory, token, sink.port, caller) as source:
                     result = invoke(binary, directory, source.port, token, case, label)
             require(not source.failure and source.attempts == source.requests == 1,
                     f"{label}: expected exactly one matching attempt")
@@ -294,18 +318,34 @@ def verify_faults(binary, mode):
         print(f"{label}: {category}, one attempt and zero reads")
 
 
-def verify_loopback(work, mode, generated, offline):
+def verify_faults(clients, mode):
+    verify_fault_cases(clients["projection"], mode)
+    for caller in COMBINED:
+        verify_fault_cases(clients[caller], mode, caller)
+    with TemporaryDirectory(prefix="graphql-peer-cleanup-") as temp:
+        with rejected("forced peer failure"):
+            with peer("target", Path(temp), "unused") as fixture:
+                require(False, "forced peer failure")
+        require(fixture.socket.fileno() == -1, "Fault peer left a listener after failure")
+
+
+def verify_loopback(work, mode, generated, offline, tokens):
     server = build_server(work / "server", mode)
     check_lifecycle(server, mode)
     observations = dict(offline)
-    for name in CONSUMERS:
+    clients = {}
+    for name in CALLERS:
         client = build_client(work / f"{name}-app", name, mode, generated)
         label = f"HTTP {mode} {name} bad port"
         with TemporaryDirectory() as temp, rejected(f"{label}: client failed (3)"):
             invoke(client, Path(temp), 0, secrets.token_hex(16), "post", label)
-        observations[name, "live"] = run_live(server, client, work / name, mode, name)
-    verify_six(observations, mode)
-    return client
+        clients[name] = client
+        observations[name, "live"] = run_live(server, client, work / name, mode, name, tokens[name, "live"])
+    require(set(observations) == set(tokens) and len({e.token for e in observations.values()}) == 12,
+            f"HTTP {mode}: missing or duplicate evidence")
+    for group in (CONSUMERS, COMBINED):
+        verify_six({key: e for key, e in observations.items() if key[0] in group}, tokens, mode, group)
+    return clients
 
 
 if __name__ == "__main__":
@@ -314,8 +354,9 @@ if __name__ == "__main__":
             work = Path(temp) / mode
             generated = generate_examples(work / "examples", mode)
             offline = {}
-            for name in CONSUMERS:
-                checks = verify_offline(work / f"{name}-offline", name, mode, generated)
+            tokens = proof_tokens()
+            for name in CALLERS:
+                checks = verify_offline(work / f"{name}-offline", name, mode, generated, tokens)
                 offline.update({(name, stage): proof for stage, proof in checks.items()})
-            binary = verify_loopback(work / "live", mode, generated, offline)
-            verify_faults(binary, mode)
+            clients = verify_loopback(work / "live", mode, generated, offline, tokens)
+            verify_faults(clients, mode)

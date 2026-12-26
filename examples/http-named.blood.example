@@ -1,0 +1,17 @@
+namespace sample
+
+test "HTTP example generated Profile" {
+    let op = shop.profile(.{ id: "42", first: 3 })?
+    let headers = http.ClientHeaders.new()
+    headers.append("Content-Type","application/graphql-response+json")?
+    let data = "{\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":\"hello\"}]}}}"
+    let stub = http.ClientStubConfig { default_reply: .Some(.Ok {
+        status: 200, headers: move headers, body: std.bytes.of_str(data)
+    }) }
+    provide { http.Client.Stub(move stub), graphql_client_http.Adapter(.{ endpoint: "https://example.test/graphql" }) } {
+        let reply = graphql_client.execute(op)?
+        assert graphql_client.require_data(reply)?.user is .Some(u) && u.name == "Ada" && u.posts[0].title == "hello"
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1 && requests[0].body is .Json { data } && data == op.request().body()
+    }
+}

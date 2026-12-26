@@ -11,6 +11,8 @@ struct Construction {
     sites: Vec<Site> = []
     signatures: Map<str,str> = Map.new<str,str>()
     tags: Map<str,str> = Map.new<str,str>()
+    fragments: Closure = .{}
+    occurrence: u64 = 0
 }
 
 priv fn directive_nodes(mut vars: Variables, move list: Vec<Directive>, path: str,
@@ -61,7 +63,13 @@ priv fn Construction.selection_set(mut c: Construction, move items: Vec<Selectio
         }
         let node = graphql.Node { kind: .Field, role: .Selections }
         let child_type = ""
-        if item.branch {
+        if item.kind == .Spread {
+            c.occurrence += 1
+            let origin = nested_path(path,"...${f.name}#${c.occurrence}")
+            c.vars.claim(move f.arguments,origin)?
+            node.kind = .FragmentSpread
+            node.children.push(name_node(f.name))
+        } else if item.kind == .Case {
             node.kind = .InlineFragment
             node.children.push(.{ role: .TypeCondition, kind: .NamedType, children: [name_node(f.name)] })
             child_type = f.name.clone()
@@ -83,7 +91,7 @@ priv fn Construction.selection_set(mut c: Construction, move items: Vec<Selectio
             c.signatures.insert("$site/$coordinate",move f.signature)
             c.sites.push(.{ path: site.clone(), key: move f.key, coordinate: move coordinate })
         }
-        let location = if item.branch { "INLINE_FRAGMENT" } else { "FIELD" }
+        let location = match item.kind { .Case => "INLINE_FRAGMENT", .Spread => "FRAGMENT_SPREAD", .Field => "FIELD" }
         let directives = directive_nodes(mut c.vars,move item.directives,site,schema,location)?
         node.children.append_move(move directives)
         if !item.children.is_empty() {
@@ -111,5 +119,8 @@ fn Construction.document(mut c: Construction, move tree: Selections, move direct
     c.vars.syntax = []
     op.children.append_move(move written)
     op.children.push(move set)
-    .{ kind: .Document, children: [move op] }
+    let root = graphql.Node { kind: .Document, children: [move op] }
+    root.children.append_move(move c.fragments.definitions)
+    c.fragments.definitions = []
+    move root
 }

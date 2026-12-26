@@ -3,7 +3,7 @@
 `graphql_client_codegen` has no host grants. Embed it with `read_config(text)?` to obtain a
 `Vec<Selection>` or construct a `Target` directly. A selection pairs its target with unresolved
 schema patterns, document patterns and an output path. Supply the actual buffers to
-`generate(target, sources)` for complete operations or selectors and `generate_shared(target, sources)`
+`generate(target, sources)` for complete operations, selectors or both and `generate_shared(target, sources)`
 for shared files in any mode. Names are unique logical labels used for diagnostics, so they
 can describe editor buffers that have never been saved.
 
@@ -21,7 +21,7 @@ For `.Operations` and `.Both` set `documents` to a nonempty vector of named buff
 `.Ok(Generation)` owns ordered `files` with relative paths and UTF-8 text plus `notices`.
 `.Err(Report)` owns diagnostics and a truncation flag. Neither result borrows a source.
 Only the command resolves paths and writes files. For `.Dsl` omit documents
-and pass just the schema. Full `.Both` requests return `UNAVAILABLE_EMITTER`.
+and pass just the schema. `.Both` emits both APIs in one namespace.
 Shared-only callers can migrate from
 `generate` and `generate_with` to `generate_shared` and `generate_shared_with`.
 
@@ -67,7 +67,8 @@ Cover the application schema from a saved introspection result. No documents are
 ```
 
 Share input files across targets with independent namespaces and output directories.
-Use `--shared-only` for this batch or select `--target admin` for full DSL output.
+A full run emits both APIs for `shop` and standalone selectors for `admin`.
+Use `--shared-only` for the shared subset or `--target admin` for that target alone.
 
 ```json
 {
@@ -123,7 +124,9 @@ limits, as do executable indexing, collection validation and analysis.
 | `outputBytes` | 33,554,432 | Total bytes of generated Blood sources |
 
 GraphQL parsing and type nesting stop at depth 64. Saved JSON stops at depth 128.
-Work applies independently to each stage. During analysis the operations share
+Parsing and validation have independent limits. Combined generation divides
+the planning allowance among file operations, shared types, schema selectors
+and named fragments. During analysis the operations share
 one total work allowance. Each starts with the quotient and the first operations
 in logical source order each receive one remaining unit. Full generation
 reserves half of each share for any private edits, revalidation and reanalysis.
@@ -133,7 +136,7 @@ For full operation output the same division bounds retained syntax, selected
 fields, response paths and condition traversal. Repeated fragment references
 retain their spreads. A printed standalone document consumes its actual UTF-8
 bytes from a target-wide printing allowance of `outputBytes`. The renderer
-independently counts all bytes of shared, operation and DSL files, including headers,
+independently counts all bytes of shared, operation, DSL and fragment files, including headers,
 escaping and final newlines, against that same limit. A diagnostic such as
 `print Profile`, `conditions Profile` or `render Profile` gives the failing
 stage and operation. An exhausted budget returns only a report, even when
@@ -161,10 +164,21 @@ fields and directive arguments. `both` validates the same executable collection
 and allocates its names first. Adding an unrelated `PATCH` input cannot rename
 an operation's `Patch` type or `encode_patch` function.
 
+Combined targets reserve operation-reachable types and codecs, then the
+factories, readers and models, then remaining schema declarations and selectors.
+The [collision fixture](../../tests/fixtures/combined/schema/query.graphqls)
+keeps `shop.ProfileData` for the selected response. The unused input of the
+same name receives a suffix. The [unchanged caller](../../tests/combined/control.blood)
+must compile in both modes. A DSL caller migrating from `dsl` may see a changed
+suffix. Map custom scalars across the entire schema, even when no file uses
+them. If a new local codec collides with an operation, qualify its name in
+another namespace. Shared-only generation reserves the same operation names.
+
 Types and variants use PascalCase. Fields and functions use snake_case, so
 `userID` and `user_id` both prefer `user_id`. Within each scope, declarations
 are ordered by their GraphQL spelling. Reserved names and collisions receive
-a suffix derived from the exact coordinate and generated role. Input enums
+a suffix derived from the exact coordinate and generated role. Long identifiers
+are shortened to fit Blood's 128-byte limit including that suffix. Input enums
 get an `Input` suffix. The output case `Unknown(str)` is always reserved.
 These rules leave GraphQL spelling intact on the wire.
 

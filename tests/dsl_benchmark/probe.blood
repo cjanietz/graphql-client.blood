@@ -1,0 +1,36 @@
+test "dsl instrumentation recursive walks and convergent fragments" {
+    provide { graphql_client_dsl.Count } {
+        let api = shop.Api.new()?
+        assert graphql_client_dsl.Counter.counts() == (1,0)
+        let short = @SHORT@?
+        assert short.request().body() == @SHORT_WIRE@
+        assert graphql_client_dsl.Counter.counts() == (1,1)
+        let deep = @DEEP@?
+        assert deep.request().body() == @DEEP_WIRE@
+        assert graphql_client_dsl.Counter.counts() == (1,2)
+        let graph = api.query("Graph") { q => q.user(.{ id: "42" }) { u =>
+            shop.select2(u.spread_card(),u.spread_card())
+        } }?
+        let text = graph.request().document()
+        assert text.count("...Card") == 2 && text.count("...Leaf") == 2 && text.count("fragment ") == 4
+        for name in ["Card","Left","Right","Leaf"] { assert text.count("fragment $name on User") == 1 }
+        assert text == shop.graph(.{ id: "42" })?.request().document()
+        assert graphql_client_dsl.Counter.counts() == (1,3)
+        let too_many = try api.query("Many",.{ limits: .{ spreads: 9 } }) { q => q.user(.{ id: "42" }) { u =>
+            shop.select2(u.spread_card(),u.spread_card())
+        } }
+        assert too_many is .Err(e) && e.stage == .Selection && e.code == "FRAGMENT_LIMIT"
+        let work = try api.query("Work",.{ limits: .{ validation_work: 1 } }) { q =>
+            q.user(.{ id: "42" }) { u => u.spread_card() }
+        }
+        assert work is .Err(e) && e.stage == .Selection && e.code == "FRAGMENT_LIMIT"
+        assert graphql_client_dsl.Counter.counts() == (1,3)
+        let bytes = try api.query("Graph",.{ limits: .{ print_bytes: text.len()-1 } }) { q =>
+            q.user(.{ id: "42" }) { u => shop.select2(u.spread_card(),u.spread_card()) }
+        }
+        assert bytes is .Err(e) && e.stage == .Print
+        assert graphql_client_dsl.Counter.counts() == (1,4)
+        let _ = shop.Api.new()?
+        assert graphql_client_dsl.Counter.counts() == (2,4)
+    }
+}

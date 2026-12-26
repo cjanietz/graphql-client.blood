@@ -1,0 +1,45 @@
+namespace sample
+
+priv fn rendered(body: str, search: str, profile: Option<str>, expected: str) needs { std.test.Asserts } {
+    provide { graphql_client.Recording([.Ok(graphql_client.RawReply.json(body))]) } {
+        assert directory(search,profile) is .Ok(viewed) && viewed.read() == expected
+        let sent = graphql_client.RecordingLog.requests()
+        assert sent.len() == 1 && sent[0].name() == "Directory" && sent[0].document() == "query Directory { ada jo }"
+        assert sent[0].variables().len() == 0
+    }
+}
+
+test "directory example ordered results and local filters" {
+    let reply = "{\"data\":{\"ada\":\"Ada\",\"jo\":\"Jo\"}}"
+    rendered(reply,"",.None,"<ul><li>Ada</li><li>Jo</li></ul>")
+    rendered(reply,"d",.None,"<ul><li>Ada</li></ul>")
+    rendered(reply,"Jo",.None,"<ul><li>Jo</li></ul>")
+    rendered(reply,"xyz",.None,"<p>No matches</p>")
+    rendered(reply,"xyz",.Some("ada"),"<h1>Ada</h1>")
+    rendered(reply,"",.Some("jo"),"<h1>Jo</h1>")
+    rendered(reply,"",.Some("missing"),"<p>Profile not found</p>")
+}
+
+test "directory example escape after filtering or profile lookup" {
+    let reply = "{\"data\":{\"ada\":\"<A&B>\",\"jo\":\"Jo\"}}"
+    rendered(reply,"A&",.None,"<ul><li>&lt;A&amp;B&gt;</li></ul>")
+    rendered(reply,"",.Some("ada"),"<h1>&lt;A&amp;B&gt;</h1>")
+}
+
+test "directory example hide errors and refuse incomplete or invalid models" {
+    for reply in [
+        "{\"errors\":[{\"message\":\"private resolver error\"}]}",
+        "{\"data\":{\"ada\":\"private\",\"jo\":\"Jo\"},\"errors\":[{\"message\":\"private\"}]}",
+        "{private",
+        "{\"data\":null}",
+        "{\"data\":{\"ada\":\"private\"}}",
+        "{\"data\":{\"ada\":\"private\",\"jo\":null}}",
+        "{\"data\":{\"ada\":42,\"jo\":\"private\"}}"
+    ] {
+        rendered(reply,"",.None,"<p>Directory unavailable</p>")
+        rendered(reply,"",.Some("jo"),"<p>Directory unavailable</p>")
+    }
+    provide { graphql_client.Recording([.Err(.Unavailable)]) } {
+        assert directory("",.None) is .Ok(v) && v.read() == "<p>Directory unavailable</p>"
+    }
+}

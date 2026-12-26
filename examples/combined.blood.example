@@ -1,0 +1,61 @@
+namespace sample
+
+priv fn profile_reply() -> graphql_client.RawReply {
+    graphql_client.RawReply.json("{\"data\":{\"user\":{\"name\":\"Ada\",\"label\":null,\"posts\":[{\"title\":\"hello\"}]}}}")
+}
+
+test "combined example named query" {
+    let op = store.profile(.{ id: "42", first: 3 })?
+    provide { graphql_client.Recording([.Ok(profile_reply())]) } {
+        let reply = graphql_client.execute(op)?
+        let model: store.ProfileData = graphql_client.require_data(reply)?.to_owned()
+        assert model.user is .Some(user) && user.name == "Ada" && user.label.is_none() && user.posts[0].title == "hello"
+        assert graphql_client.RecordingLog.request_count() == 1
+    }
+}
+
+test "combined example two reusable fragments" {
+    let api = store.Api.new()?
+    let op = api.query("ProfileWithFragment") { q => q.user(.{ id: "42" }) { u =>
+        store.select2(u.spread_user_fields(.{ first: 3 }),u.spread_user_fields(.{ first: 3 }))
+    } }?
+    let named = store.profile_with_fragment(.{ id: "42", first: 3 })?
+    assert named.request().body() == op.request().body()
+    provide { graphql_client.Recording([.Ok(profile_reply())]) } {
+        let reply = graphql_client.execute(op)?
+        let row: Option<(store.UserFieldsFragment,store.UserFieldsFragment)> = graphql_client.require_data(reply)?.to_owned()
+        assert row is .Some(pair) && pair.0.name == "Ada" && pair.1.label.is_none() && pair.1.posts[0].title == "hello"
+        assert graphql_client.RecordingLog.request_count() == 1
+    }
+}
+
+test "combined example mutation and uncertain outcome" {
+    let patch = store.Patch { id: "42", nickname: .Null }
+    let file = store.update_user(.{ patch: patch.clone(), notify: .Value(false) })?
+    let api = store.Api.new()?
+    let op = api.mutation("UpdateUser") { m =>
+        m.update_user(.{ patch: patch.clone(), notify: false }) { u => store.select2(u.id(),u.nickname()) }
+    }?
+    let reply = graphql_client.RawReply.json("{\"data\":{\"updateUser\":{\"id\":\"42\",\"nickname\":null}}}")
+    provide { graphql_client.Recording([.Ok(move reply),.Err(.Unavailable)]) } {
+        let saved = graphql_client.execute(file)?
+        assert graphql_client.require_data(saved)?.update_user.nickname.is_none()
+        // The second write may have reached the server. Reconcile before retrying.
+        let outcome = try graphql_client.execute(op)
+        assert outcome is .Err(.Transport(.Unavailable))
+        assert graphql_client.RecordingLog.request_count() == 2
+    }
+}
+
+test "combined example mapped scalar" {
+    let at = store.Instant { seconds: 7 }
+    let file = store.seen(.{ at: at.clone() })?
+    let api = store.Api.new()?
+    let op = api.query("Seen") { q => q.last_seen(.{ at: at.clone() }) }?
+    assert op.request().body() == file.request().body() && op.request().variables().get("at")?.as_i64() == .Some(7)
+    let raw = graphql_client.RawReply.json("{\"data\":{\"lastSeen\":8}}")
+    let named = graphql_client.decode_response(file,raw)?
+    let selected = graphql_client.decode_response(op,raw)?
+    assert graphql_client.require_data(named)?.last_seen.label == "8 s"
+    assert graphql_client.require_data(selected)?.label == "8 s"
+}

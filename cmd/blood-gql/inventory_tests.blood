@@ -39,12 +39,12 @@ test "cli discovery component matcher" {
 }
 
 test "cli inventory full output protects nested paths, roles, versions and hashes" {
-    let item = Prepared { name: "shop", out: "gen", full: true, files: [
+    let item = Prepared { name: "shop", out: "gen", scope: .Operations, files: [
         .{ path: "scalars.blood", text: "abc" }, .{ path: "operations/a.blood", text: "xyz" }
     ] }
     let text = inventory(item)
     let parsed = parse_inventory(text,"shop")?
-    assert parsed.full && parsed.hashes.len() == 2
+    assert parsed.scope == .Operations && parsed.hashes.len() == 2
     assert parsed.hashes.get_view("operations/a.blood") is .Some(k) && k == digest("xyz")
     item.files.reverse()
     assert inventory(item) == text && text.find("operations/a.blood")? < text.find("scalars.blood")?
@@ -60,21 +60,65 @@ test "cli inventory full output protects nested paths, roles, versions and hashe
 
 
 test "cli inventory complete DSL scope owns portable nested selectors only" {
-    let item = Prepared { name: "shop", out: "gen", full: true, dsl: true, files: [
+    let item = Prepared { name: "shop", out: "gen", scope: .Dsl, files: [
         .{ path: "scalars.blood", text: "shared" }, .{ path: "dsl/schema.blood", text: "schema" },
         .{ path: "dsl/selections.blood", text: "groups" }, .{ path: "dsl/api.blood", text: "api" },
         .{ path: "dsl/user.blood", text: "user" }
     ] }
     let text = inventory(item)
-    let parsed = parse_inventory(text,"shop",true)?
-    assert parsed.full && parsed.dsl && parsed.hashes.len() == 5
-    assert (try parse_inventory(text,"shop")).is_err()
+    let parsed = parse_inventory(text,"shop")?
+    assert parsed.scope == .Dsl && parsed.hashes.len() == 5
     for path in ["../user.blood","dsl/user/a.blood","dsl/package.blood","dsl/../x.blood","dsl/USER.blood",
                  "dsl/aux.blood","dsl/let.blood","dsl/schema.blood","operations/user.blood","dsl/workspace.blood"] {
-        assert (try parse_inventory(text.replace("dsl/user.blood",path),"shop",true)).is_err()
+        assert (try parse_inventory(text.replace("dsl/user.blood",path),"shop")).is_err()
     }
     for bad in [text.replace("\"role\":\"dsl\"","\"role\":\"shared\""),text.replace("\"scope\":\"dsl\"","\"scope\":\"full\""),
                 text.replace("\"printer\":1","\"printer\":2"),text.replace("dsl/api.blood","dsl/base.blood")] {
-        assert (try parse_inventory(bad,"shop",true)).is_err()
+        assert (try parse_inventory(bad,"shop")).is_err()
+    }
+}
+
+test "cli inventory combined optional fragments, required categories and exact metadata" {
+    let item = Prepared { name: "shop", out: "gen", scope: .Both, files: [
+        .{ path: "scalars.blood", text: "s" }, .{ path: "operations/a.blood", text: "a" },
+        .{ path: "dsl/schema.blood", text: "schema" }, .{ path: "dsl/selections.blood", text: "picks" },
+        .{ path: "dsl/api.blood", text: "api" }
+    ] }
+    let plain = parse_inventory(inventory(item),"shop")?
+    assert plain.scope == .Both && plain.hashes.len() == 5
+    item.files.push(.{ path: "fragments/card.blood", text: "card" })
+    let text = inventory(item)
+    let expected = "{\"version\":2,\"target\":\"shop\",\"scope\":\"both\",\"generator\":1,\"printer\":1,\"files\":["
+    let separator = ""
+    for (path,kind,content) in [("dsl/api.blood","dsl","api"),("dsl/schema.blood","dsl","schema"),
+            ("dsl/selections.blood","dsl","picks"),("fragments/card.blood","fragment","card"),
+            ("operations/a.blood","operation","a"),("scalars.blood","shared","s")] {
+        expected.push("$separator\n  {\"path\":\"$path\",\"role\":\"$kind\",\"hash\":\"${digest(content)}\"}")
+        separator = ","
+    }
+    expected.push("\n]}\n")
+    assert text == expected
+    let parsed = parse_inventory(text,"shop")?
+    assert parsed.scope == .Both && parsed.hashes.len() == 6
+    for path in ["fragments/con.blood","fragments/.blood","fragments/x/y.blood","fragments/a.BLOOD",
+                 "fragments/let.blood","fragments/workspace.blood","fragments/../card.blood","dsl/card.blood"] {
+        assert (try parse_inventory(text.replace("fragments/card.blood",path),"shop")).is_err()
+    }
+    for i in 1..5 {
+        let missing = Prepared { name: "shop", out: "gen", scope: .Both, files: [] }
+        for j in 0..item.files.len() {
+            if i != j { missing.files.push(item.files[j].clone()) }
+        }
+        assert (try parse_inventory(inventory(missing),"shop")).is_err()
+    }
+}
+
+test "cli inventory only promotes shared and full standalone outputs" {
+    let modes: Vec<Scope> = [.Shared,.Operations,.Dsl,.Both]
+    for stored in modes {
+        for requested in modes {
+            let yes = stored == .Shared || requested == .Shared || requested == .Both || stored == requested
+            assert stored.allows(requested) == yes
+        }
     }
 }
