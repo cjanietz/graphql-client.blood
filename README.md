@@ -11,11 +11,22 @@ operation and a selection built at runtime.
 | `dsl` | Schema alone | `graphql_client_dsl` brings the runtime and GraphQL | [Selection](examples/projection.blood.example) and [mutation](examples/selection-mutation.blood.example) |
 | `both` | Schema and named documents | `graphql_client` and `graphql_client_dsl` | [Factory, reusable fragment, mutation and mapped scalar](examples/combined.blood.example) |
 
+## Get the client
+
+```sh
+git clone https://github.com/cjanietz/graphql-client.blood.git
+cd graphql-client.blood
+```
+
+To use the client in an existing Blood project, follow the
+[commit-pinned installation guide](docs/releases/0.1.0.md#install-by-commit).
+Build the generator and install the client packages at the same revision.
+
 ## Run the examples
 
-Use Blood **0.0.20**, Clang 16 or newer, Git and a POSIX shell. Start at
-the root of this checkout. The examples install their libraries from the
-checkout so you can run them before HTTPS distribution is verified.
+Use Blood **0.0.20**, Clang 16 or newer, Git and a POSIX shell. Run the
+commands from the repository root. The examples use the checked-out
+libraries and recorded replies.
 Build the [generator](cmd/blood-gql/README.md) once.
 
 ```sh
@@ -165,10 +176,11 @@ execution. See the [migration guide](pkg/runtime/README.md#migrating-transport-e
 
 ## Release status
 
-The [0.1.0 release notes](docs/releases/0.1.0.md) cover commit-pinned
-installation, compatibility and rollback. See the [changelog](CHANGELOG.md)
+Version **0.1.0** is a release candidate. Check the
+[GitHub Actions results](https://github.com/cjanietz/graphql-client.blood/actions/workflows/ci.yml)
+for the commit you plan to use. The [release notes](docs/releases/0.1.0.md)
+cover installation, compatibility and rollback. See the [changelog](CHANGELOG.md)
 and [candidate checklist](docs/releases/candidate-report.md) before release.
-HTTPS distribution is unverified.
 
 ## Verify the workspace
 
